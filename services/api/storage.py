@@ -3461,6 +3461,8 @@ def _copy_store_template_payload(
         "default_sku",
         "sku_strip_parentheses",
         "size_chart_as_last_product_image",
+        # 固定产品图是模板里的本地上传，换店铺/换账号照抄（操作员不用重传）。
+        "fixed_product_images",
         "stock",
         "weight_kg",
         "package_length_cm",
@@ -4889,6 +4891,15 @@ def update_store_template(template_id: str, payload: dict[str, Any]) -> dict[str
                     if not _listing_title_is_placeholder(listing_copy.get("listing_title"), listing_copy, updated):
                         continue
                     listing_copy["listing_title"] = fixed_title
+                    listing_copy["updated_at"] = now
+            # 固定产品图同样是模板-owned（副本只读快照）：模板一改就同步到该模板下
+            # 全部副本，否则存量副本仍按旧的一套图补位，看起来像没生效。
+            if "fixed_product_images" in payload:
+                fixed_images = deepcopy(updated.get("fixed_product_images") or [])
+                for listing_copy in data.get("store_listing_copies", []):
+                    if listing_copy.get("template_id") != template_id:
+                        continue
+                    listing_copy["fixed_product_images"] = deepcopy(fixed_images)
                     listing_copy["updated_at"] = now
             save(data)
             return deepcopy(template)
@@ -9790,6 +9801,10 @@ def _normalize_store_template_payload(payload: dict[str, Any], *, now: str) -> d
         # 上传成功后回填（见 finish_automation_job → _record_default_video_id_from_result）。
         # 跨境模板不设该字段，自动化照旧每次上传（视频标题统一用主 SKU）。
         "default_video_id": str(payload.get("default_video_id") or "").strip(),
+        # 固定产品图（可选，跟随店铺模板，全部刊登模式生效）：商品自己的产品图排前面，
+        # 这里按顺序补在后面，只补空位（商品图满 9 张就不加）；尺码表仍固定最后一张。
+        # 只能来自本地上传（asset_id → 服务端解析磁盘路径）。
+        "fixed_product_images": _normalize_fixed_product_images(payload.get("fixed_product_images")),
         # 描述配图上限（店铺级覆盖，含尺码表那张）：""=跟随站点策略（MY 3 / ID 0），
         # 0=描述里不插图，N=最多 N 张。站点国家配错时用它兜底（2026-11-20 MY 店配成 PH）。
         "description_media_max_images": _description_media_limit(payload.get("description_media_max_images")),
@@ -10095,6 +10110,46 @@ def _size_chart_fields_from_template(template: dict[str, Any]) -> dict[str, str]
     }
 
 
+def _normalize_fixed_product_images(value: Any) -> list[dict[str, str]]:
+    """店铺模板「固定产品图（可选）」：商品图后面的补充图（2026-12-04 定）。
+
+    - 只能来自模板里的本地上传：入参只认 ``asset_id``，磁盘路径由服务端按资产解析，
+      不信任客户端传来的路径；
+    - 资产解析不到文件、重复、超过 9 张的条目直接丢弃（不让坏路径进「产品图」区，
+      否则上传阶段会 upload_file_missing 把整单 blocked）；
+    - 列表顺序＝上架时的追加顺序（操作员在模板编辑器里拖动排序）。
+    """
+    if not isinstance(value, list):
+        return []
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        asset_id = str(raw.get("asset_id") or raw.get("id") or "").strip()
+        if not asset_id or asset_id in seen:
+            continue
+        resolved = resolve_image_upload(
+            asset_id, storage_dir=settings.STORAGE_DIR, kind="template_product_image"
+        )
+        if not resolved:
+            continue
+        seen.add(asset_id)
+        file_path = str(resolved[0])
+        normalized.append(
+            {
+                "asset_id": asset_id,
+                "file_name": str(raw.get("file_name") or "").strip() or Path(file_path).name,
+                "preview_url": str(raw.get("preview_url") or "").strip()
+                or f"/api/uploads/template-product-image/{asset_id}",
+                "file_path": file_path,
+            }
+        )
+        if len(normalized) >= PRODUCT_IMAGE_LIMIT:
+            break
+    return normalized
+
+
 def _build_store_listing_copy(
     base: dict[str, Any],
     template: dict[str, Any],
@@ -10208,6 +10263,8 @@ def _build_store_listing_copy(
         # 参数和马帮草稿。曾按 template_id 重排第 2..N 张（规避 Shopee 重复刊登检测），
         # 但那会让操作员排好的顺序在副本里就变掉，2026-09-20 移除。
         "product_images": list(base.get("product_images") or []),
+        # 模板「固定产品图」快照：商品图之后补位用（模板 owned，副本只读不改）。
+        "fixed_product_images": deepcopy(template.get("fixed_product_images") or []),
         "size_chart_image": size_chart["size_chart_image"],
         "size_chart_image_path": size_chart["size_chart_image_path"],
         "recognized_colors": list(base.get("recognized_colors") or []),
@@ -11120,6 +11177,32 @@ def _build_browser_inputs(
     # 产品图列表本身不动：描述末尾那批图按真实产品图插（尺码表由描述开头那一张负责），
     # 尺码表只加在真正传给马帮「产品图」区的这一份里。
     product_image_form_paths = list(product_image_paths)
+    # 模板「固定产品图（可选）」：商品自己的图排前面，固定图按模板里的顺序补在后面，
+    # 只补空位（商品图满 9 张自然加不进去＝「优先使用商品的」）。必须排在尺码表末位
+    # 逻辑之前：执行器与描述插图都假设「产品图」区最后一张是尺码表。
+    fixed_product_image_paths: list[str] = []
+    fixed_product_images_skipped: list[dict[str, str]] = []
+    seen_form_paths = {str(path) for path in product_image_form_paths}
+    for item in listing_copy.get("fixed_product_images") or []:
+        entry = item if isinstance(item, dict) else {}
+        raw_path = str(entry.get("file_path") or "").strip()
+        file_name = str(entry.get("file_name") or "").strip() or (
+            Path(raw_path).name if raw_path else ""
+        )
+        if not raw_path or not Path(raw_path).is_file():
+            # 掉线的固定图绝不能塞进「产品图」区：上传阶段会 upload_file_missing
+            # 把整单 blocked，不如跳过并在结果里说明。
+            fixed_product_images_skipped.append({"file": file_name or raw_path, "reason": "file_missing"})
+            continue
+        if raw_path in seen_form_paths:
+            fixed_product_images_skipped.append({"file": file_name, "reason": "duplicate"})
+            continue
+        if len(product_image_form_paths) >= PRODUCT_IMAGE_LIMIT:
+            fixed_product_images_skipped.append({"file": file_name, "reason": "no_slot"})
+            continue
+        seen_form_paths.add(raw_path)
+        product_image_form_paths.append(raw_path)
+        fixed_product_image_paths.append(raw_path)
     size_chart_last_product_image = False
     size_chart_slot_skipped = ""
     if (
@@ -11145,6 +11228,14 @@ def _build_browser_inputs(
                     stripped_paths = stripped_paths[: PRODUCT_IMAGE_LIMIT - 1]
                 product_image_form_paths = [*stripped_paths, size_chart_file]
                 size_chart_last_product_image = True
+    # 尺码表占末位时会把超出的最后一张截掉（商品图优先 + 8 张 + 尺码表）：
+    # 被截掉的固定图不算「已应用」，如实记进 skipped。
+    if fixed_product_image_paths:
+        kept = {str(path) for path in product_image_form_paths}
+        dropped = [path for path in fixed_product_image_paths if str(path) not in kept]
+        fixed_product_image_paths = [path for path in fixed_product_image_paths if str(path) in kept]
+        for path in dropped:
+            fixed_product_images_skipped.append({"file": Path(str(path)).name, "reason": "no_slot"})
     sizes = _unique_sorted_sizes(skus)
     # 颜色轴顺序：本土按操作员在商品维护里排的顺序（recognized_colors）生成；纯跨境
     # 沿用字母序——跨境网格按行号填写，换序属于跨境行为变更，要单独验证。
@@ -11244,6 +11335,10 @@ def _build_browser_inputs(
         "product_image_paths": product_image_paths,
         # 实际按顺序传给马帮「产品图」区的列表：末位可能是被替换/追加进去的尺码表。
         "product_image_form_paths": product_image_form_paths,
+        # 模板「固定产品图」实际补进「产品图」区的那几张（只补空位）。
+        "fixed_product_image_paths": fixed_product_image_paths,
+        "fixed_product_images_applied": len(fixed_product_image_paths),
+        "fixed_product_images_skipped": fixed_product_images_skipped,
         "size_chart_last_product_image": size_chart_last_product_image,
         # 开关开着但这一单没能放进去时的原因（"" = 正常）。
         "size_chart_slot_skipped": size_chart_slot_skipped,

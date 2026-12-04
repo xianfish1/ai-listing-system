@@ -80,6 +80,9 @@ const state = {
   editingStoreTemplateId: "",
   sizeChartAsset: null,
   defaultSkuImageAsset: null,
+  // 店铺模板「固定产品图（可选）」：编辑器里正在编辑的一组图（顺序即追加顺序）。
+  fixedProductImages: [],
+  draggingFixedProductImageIndex: -1,
   storePromotions: [],
   storeWatermarks: [],
   watermarkChoices: { main: "", product: "" },
@@ -10326,6 +10329,13 @@ async function createStoreTemplate() {
       default_sku: localLike ? collectStoreTemplateDefaultSku() : { enabled: false },
       // 默认视频 ID（本土口径）：纯跨境保存时强制为空，执行器照旧每次上传。
       default_video_id: localLike ? ($("store-template-default-video-id")?.value.trim() || "") : "",
+      // 固定产品图（可选，全部刊登模式）：商品图排前面，这里按顺序补空位；只传上传资产 id，
+      // 磁盘路径由服务端解析（不填路径、不信任客户端路径）。
+      fixed_product_images: state.fixedProductImages.map((item) => ({
+        asset_id: item.asset_id,
+        file_name: item.file_name || "",
+        preview_url: item.preview_url || "",
+      })),
       // 选择模板时页面上没有可引用的尺码图地址，自动化要拿这里上传的那张图插到
       // 描述末尾；没上传才回落到模板自带的预览图（采集到的模板才有）。
       // 目录里查不到那张尺码图模板时沿用正在编辑的模板原值，别把资产一起清空。
@@ -10822,6 +10832,15 @@ async function openStoreTemplateEditor(templateId) {
   if (descriptionInput) descriptionInput.value = template.description || "";
   $("store-template-sku-template").value = template.sku_template || "{main_sku}_{color}||{size}";
   if ($("store-template-default-video-id")) $("store-template-default-video-id").value = template.default_video_id || "";
+  // 固定产品图：回显模板保存的那组（顺序＝追加顺序）。
+  state.fixedProductImages = (Array.isArray(template.fixed_product_images) ? template.fixed_product_images : [])
+    .map((item) => ({
+      asset_id: String(item?.asset_id || "").trim(),
+      file_name: String(item?.file_name || "").trim(),
+      preview_url: String(item?.preview_url || "").trim(),
+    }))
+    .filter((item) => item.asset_id);
+  renderFixedProductImages();
   if ($("store-template-strip-parentheses")) $("store-template-strip-parentheses").checked = template.sku_strip_parentheses !== false;
   // 缺字段的存量模板按「开」显示（与后端 _size_chart_last_product_image_enabled 一致）。
   if ($("store-template-size-chart-last-image")) {
@@ -10911,6 +10930,8 @@ async function openNewStoreTemplateEditor() {
   if ($("store-template-cnsc-standard-sizes")) $("store-template-cnsc-standard-sizes").value = "XS,S,M,L";
   if ($("store-template-cnsc-large-sizes")) $("store-template-cnsc-large-sizes").value = "XL,XXL,XXXL";
   state.cnscPricePreview = null;
+  state.fixedProductImages = [];
+  renderFixedProductImages();
   updateCnscTemplateVisibility();
   const sku = $("store-template-sku-template"); if (sku) sku.value = "{main_sku}_{color}||{size}";
   if ($("store-template-strip-parentheses")) $("store-template-strip-parentheses").checked = true;
@@ -11650,6 +11671,90 @@ function renderDefaultSkuImagePreview() {
   if (empty) empty.hidden = Boolean(src) || Boolean(path);
 }
 
+// 店铺模板「固定产品图（可选）」：只能本地上传，顺序＝上架时补在产品图尾部的顺序。
+const FIXED_PRODUCT_IMAGE_MAX = 9;
+
+function fixedProductImageSrc(item, edge = 360) {
+  const assetId = String(item?.asset_id || "").trim();
+  const url = String(
+    item?.preview_url || (assetId ? `/api/uploads/template-product-image/${encodeURIComponent(assetId)}` : "")
+  ).trim();
+  if (!url) return "";
+  return `${url}${url.includes("?") ? "&" : "?"}w=${edge}`;
+}
+
+function renderFixedProductImages() {
+  const list = $("store-template-fixed-product-images-list");
+  const counter = $("store-template-fixed-product-images-file-name");
+  if (counter) counter.textContent = `${state.fixedProductImages.length}/${FIXED_PRODUCT_IMAGE_MAX} 张`;
+  if (!list) return;
+  if (!state.fixedProductImages.length) {
+    list.innerHTML = '<div class="empty-state">还没有固定产品图（商品图不足 9 张时按这里的顺序补在后面）</div>';
+    return;
+  }
+  list.innerHTML = state.fixedProductImages
+    .map((item, index) => {
+      const name = String(item?.file_name || `第 ${index + 1} 张`);
+      return `<div class="fixed-product-image-item" draggable="true" data-fixed-product-image-index="${index}" title="拖动调整顺序">
+        <img src="${escapeHtml(fixedProductImageSrc(item))}" alt="固定产品图 ${index + 1}" loading="lazy" />
+        <span class="fixed-product-image-label">第 ${index + 1} 张</span>
+        <button type="button" class="fixed-product-image-remove" data-remove-fixed-product-image="${index}" aria-label="移除第 ${index + 1} 张固定产品图">×</button>
+        <span class="fixed-product-image-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+      </div>`;
+    })
+    .join("");
+}
+
+function moveFixedProductImage(fromIndex, toIndex) {
+  const list = state.fixedProductImages;
+  if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return;
+  if (fromIndex < 0 || toIndex < 0 || fromIndex >= list.length || toIndex >= list.length) return;
+  if (fromIndex === toIndex) return;
+  const [item] = list.splice(fromIndex, 1);
+  list.splice(toIndex, 0, item);
+  renderFixedProductImages();
+}
+
+async function uploadStoreTemplateFixedProductImages(files) {
+  const picked = Array.from(files || []).filter(Boolean);
+  if (!picked.length) return;
+  const status = $("store-template-result");
+  const room = FIXED_PRODUCT_IMAGE_MAX - state.fixedProductImages.length;
+  const accepted = picked.slice(0, Math.max(0, room));
+  const overLimit = picked.length - accepted.length;
+  const failures = [];
+  for (const file of accepted) {
+    try {
+      const contentBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await api("/api/uploads/template-product-image", {
+        method: "POST",
+        body: JSON.stringify({ file_name: file.name, content_type: file.type, content_base64: contentBase64 }),
+      });
+      const assetId = String(uploaded?.id || "").trim();
+      if (!assetId) throw new Error("上传没有返回图片 ID");
+      state.fixedProductImages.push({
+        asset_id: assetId,
+        file_name: String(uploaded.file_name || file.name || "").trim(),
+        preview_url: String(
+          uploaded.preview_url || `/api/uploads/template-product-image/${encodeURIComponent(assetId)}`
+        ),
+      });
+    } catch (error) {
+      failures.push(`${file.name}：${error.message || "上传失败"}`);
+    }
+  }
+  renderFixedProductImages();
+  if (status) {
+    if (failures.length) status.textContent = `固定产品图上传失败：${failures.join("；")}`;
+    else if (overLimit > 0) status.textContent = `固定产品图最多 ${FIXED_PRODUCT_IMAGE_MAX} 张，多出的 ${overLimit} 张未添加`;
+  }
+}
+
 // 副本编辑器里的状态行：成功是普通灰字，失败标红并把弹窗滚到那一行，
 // 避免"错误只出现在页面顶部提示里、副本里看不到"（现场反馈 2026-09-28）。
 function setListingCopyEditorStatus(message, { error = false } = {}) {
@@ -11913,6 +12018,17 @@ function renderListingCopyProductImages() {
       : `<div class="listing-copy-image-placeholder">${escapeHtml(fileName)}</div>`;
     return `<div class="listing-copy-image-item" draggable="true" data-listing-copy-image-index="${index}">${image}<div><strong>${index === 0 ? "主图" : `第 ${index + 1} 张`}</strong><span title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</span></div></div>`;
   }).join("") || '<div class="empty-state">暂无商品图</div>';
+  // 模板固定产品图是只读快照：商品图之后按顺序补位，要改去店铺模板里改。
+  const fixedImages = Array.isArray(state.editingListingCopy?.fixed_product_images)
+    ? state.editingListingCopy.fixed_product_images
+    : [];
+  const hint = $("listing-copy-fixed-product-images-hint");
+  if (hint) {
+    hint.hidden = fixedImages.length === 0;
+    hint.textContent = fixedImages.length
+      ? `模板固定产品图 ${fixedImages.length} 张会按顺序补在这些商品图后面（商品图满 9 张就不补；要改去店铺模板的「固定产品图」）。`
+      : "";
+  }
 }
 
 function moveListingCopyImage(fromIndex, toIndex) {
@@ -13894,6 +14010,17 @@ document.addEventListener("click", async (event) => {
     if (target.id === "image-lightbox-img") return;
   }
 
+  // 店铺模板「固定产品图」：× 移除一张（顺序与保存都以 state.fixedProductImages 为准）。
+  const removeFixedImage = target.closest("[data-remove-fixed-product-image]");
+  if (removeFixedImage instanceof HTMLElement) {
+    const index = Number(removeFixedImage.dataset.removeFixedProductImage || -1);
+    if (index >= 0) {
+      state.fixedProductImages.splice(index, 1);
+      renderFixedProductImages();
+    }
+    return;
+  }
+
   const maintenanceModal = $("base-maintenance-modal");
   if (maintenanceModal && !maintenanceModal.hidden && !target.closest("button, a, input, select, textarea, label")) {
     // Zoom the summary thumb (background-image) or any inline <img> inside the modal.
@@ -14579,6 +14706,14 @@ document.addEventListener("click", async (event) => {
 document.addEventListener("dragstart", (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  const fixedImageItem = target.closest("[data-fixed-product-image-index]");
+  if (fixedImageItem instanceof HTMLElement) {
+    state.draggingFixedProductImageIndex = Number(fixedImageItem.dataset.fixedProductImageIndex || -1);
+    fixedImageItem.classList.add("dragging");
+    event.dataTransfer?.setData("text/plain", String(state.draggingFixedProductImageIndex));
+    event.dataTransfer?.setDragImage(fixedImageItem, 20, 20);
+    return;
+  }
   const listingItem = target.closest("[data-listing-copy-image-index]");
   if (listingItem instanceof HTMLElement) {
     state.draggingListingCopyImageIndex = Number(listingItem.dataset.listingCopyImageIndex || -1);
@@ -14606,6 +14741,13 @@ document.addEventListener("dragstart", (event) => {
 document.addEventListener("dragover", (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  const fixedImageItem = target.closest("[data-fixed-product-image-index]");
+  if (fixedImageItem instanceof HTMLElement) {
+    event.preventDefault();
+    document.querySelectorAll(".fixed-product-image-item.drag-over").forEach((node) => node.classList.remove("drag-over"));
+    fixedImageItem.classList.add("drag-over");
+    return;
+  }
   const listingItem = target.closest("[data-listing-copy-image-index]");
   if (listingItem instanceof HTMLElement) {
     event.preventDefault();
@@ -14631,6 +14773,15 @@ document.addEventListener("dragover", (event) => {
 document.addEventListener("drop", (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  const fixedImageItem = target.closest("[data-fixed-product-image-index]");
+  if (fixedImageItem instanceof HTMLElement) {
+    event.preventDefault();
+    const toIndex = Number(fixedImageItem.dataset.fixedProductImageIndex || -1);
+    const fromIndex = Number(event.dataTransfer?.getData("text/plain") || state.draggingFixedProductImageIndex);
+    moveFixedProductImage(fromIndex, toIndex);
+    state.draggingFixedProductImageIndex = -1;
+    return;
+  }
   const listingItem = target.closest("[data-listing-copy-image-index]");
   if (listingItem instanceof HTMLElement) {
     event.preventDefault();
@@ -14661,9 +14812,11 @@ document.addEventListener("drop", (event) => {
 
 document.addEventListener("dragend", () => {
   document.querySelectorAll(".image-order-item").forEach((item) => item.classList.remove("dragging", "drag-over"));
+  document.querySelectorAll(".fixed-product-image-item").forEach((item) => item.classList.remove("dragging", "drag-over"));
   document.querySelectorAll(".listing-copy-image-item").forEach((item) => item.classList.remove("dragging", "drag-over"));
   document.querySelectorAll(".variant-image-row").forEach((item) => item.classList.remove("dragging", "drag-over"));
   state.draggingBaseImageIndex = -1;
+  state.draggingFixedProductImageIndex = -1;
   state.draggingListingCopyImageIndex = -1;
   state.draggingBaseColorIndex = -1;
 });
@@ -14877,6 +15030,14 @@ document.addEventListener("change", (event) => {
     const fileNameEl = $("store-template-default-sku-file-name");
     if (fileNameEl) fileNameEl.textContent = target.files[0].name || "已选择图片";
     uploadDefaultSkuImage(target.files[0]).catch((err) => { $("store-template-result").textContent = err.message; });
+    return;
+  }
+  if (target.id === "store-template-fixed-product-images-upload" && target.files?.length) {
+    const picked = [...target.files];
+    target.value = "";
+    uploadStoreTemplateFixedProductImages(picked).catch((err) => {
+      $("store-template-result").textContent = err.message;
+    });
     return;
   }
   if (target.dataset.baseProductSelect) {

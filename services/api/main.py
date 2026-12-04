@@ -3565,6 +3565,29 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_file_bytes(file_path, content_type)
             return
 
+        if path.startswith("/api/uploads/template-product-image/"):
+            # 店铺模板「固定产品图」：模板编辑器里的缩略图走这里（?w= 只取预览小图）。
+            asset_id = path.rsplit("/", 1)[-1]
+            resolved = resolve_image_upload(
+                asset_id, storage_dir=settings.STORAGE_DIR, kind="template_product_image"
+            )
+            if not resolved:
+                self.send_error(404, "Template product image not found")
+                return
+            file_path, content_type = resolved
+            raw_edge = str((query.get("w") or [""])[0]).strip()
+            if raw_edge:
+                thumb_path = asset_thumbnails.ensure_thumbnail(
+                    file_path,
+                    asset_thumbnails.normalize_edge(raw_edge),
+                    key=f"template-product-image-{asset_id}",
+                )
+                if thumb_path is not None:
+                    self._send_file_bytes(thumb_path, "image/jpeg")
+                    return
+            self._send_file_bytes(file_path, content_type)
+            return
+
         if path.startswith("/api/uploads/size-chart/"):
             chart_id = path.rsplit("/", 1)[-1]
             resolved = resolve_size_chart(chart_id, storage_dir=settings.STORAGE_DIR)
@@ -4469,6 +4492,19 @@ class ApiHandler(BaseHTTPRequestHandler):
             try:
                 self._json(
                     save_image_upload(payload, storage_dir=settings.STORAGE_DIR, kind="default_sku"),
+                    status=201,
+                )
+            except SizeChartUploadError as exc:
+                self._json({"error": str(exc), "code": exc.code}, status=422)
+            return
+
+        if path == "/api/uploads/template-product-image":
+            # 店铺模板「固定产品图（可选）」：商品图少时补在产品图尾部。
+            try:
+                self._json(
+                    save_image_upload(
+                        payload, storage_dir=settings.STORAGE_DIR, kind="template_product_image"
+                    ),
                     status=201,
                 )
             except SizeChartUploadError as exc:

@@ -5270,13 +5270,103 @@ input.base-product-search {
 }
 
 .size-chart-picker #store-template-size-chart-file-name,
-.size-chart-picker #store-template-default-sku-file-name {
+.size-chart-picker #store-template-default-sku-file-name,
+.size-chart-picker #store-template-fixed-product-images-file-name {
   font-size: 12px;
   color: var(--muted);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 店铺模板「固定产品图（可选）」：商品图之后补位的几张图，可拖动排序 / 逐张移除。 */
+.fixed-product-images-block {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.fixed-product-images-block > span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fixed-product-images-block > p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.fixed-product-image-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fixed-product-image-list .empty-state {
+  font-size: 12px;
+}
+
+.fixed-product-image-item {
+  position: relative;
+  width: 104px;
+  display: grid;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  cursor: grab;
+}
+
+.fixed-product-image-item:active { cursor: grabbing; }
+.fixed-product-image-item.dragging { opacity: 0.5; }
+.fixed-product-image-item.drag-over { border-color: var(--indigo); box-shadow: 0 0 0 2px var(--indigo-soft); }
+
+.fixed-product-image-item img {
+  width: 100%;
+  height: 88px;
+  object-fit: contain;
+  border-radius: 5px;
+  background: var(--panel-soft);
+}
+
+.fixed-product-image-label {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.fixed-product-image-name {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fixed-product-image-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fixed-product-image-remove:hover {
+  border-color: #c0392b;
+  color: #c0392b;
 }
 
 /* 店铺模板默认 SKU(白T恤)：区块内小标题 + 勾选行 + 图片列。 */
