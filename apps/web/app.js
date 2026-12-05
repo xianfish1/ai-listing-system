@@ -6079,6 +6079,29 @@ function renderBaseTitleSuggestions(titles, message = "") {
   }).join("");
 }
 
+// 标题文件（标题.txt / 英文产品标题.txt…）里的其它候选标题：在标题框下面列出来点选。
+// 默认标题导入时已写进 listing_title，这里只列剩下的；当前框里的那条不重复列出，
+// 点选替换后列表随之刷新（原来那条重新变成可选）。
+function renderBaseTitleFileCandidates(product, currentTitle = "") {
+  const node = $("base-maintenance-title-suggestions");
+  if (!node) return false;
+  const candidates = (Array.isArray(product?.title_candidates) ? product.title_candidates : [])
+    .map((item) => String(item || "").trim())
+    .filter(Boolean);
+  const current = String(currentTitle || "").trim();
+  const extras = candidates.filter((item) => item !== current);
+  if (!extras.length) return false;
+  node.hidden = false;
+  const hint = '<p class="base-title-suggest-hint">标题文件里的其它标题：点一下填入上面的标题框，再点「保存维护内容」生效。</p>';
+  node.innerHTML = hint + extras.map((title, index) => {
+    return `<button type="button" class="base-title-suggestion" data-base-title-suggestion="${escapeHtml(title)}" title="${escapeHtml(title)}">
+      <span class="base-title-suggestion-head"><span class="base-title-suggestion-tag">备选 ${index + 1}</span><span class="base-title-suggestion-meta">${escapeHtml(String(title.length))} 字符</span></span>
+      <span class="base-title-suggestion-text">${escapeHtml(title)}</span>
+    </button>`;
+  }).join("");
+  return true;
+}
+
 async function generateBaseProductTitleCandidates() {
   const productId = state.editingBaseProductId || state.selectedBaseProductId;
   if (!productId) return;
@@ -6146,6 +6169,7 @@ function openBaseProductMaintenance(productId) {
   const titleAudienceSelect = $("base-maintenance-audience");
   if (titleAudienceSelect) titleAudienceSelect.value = baseProductAudienceValue(product);
   renderBaseTitleSuggestions([]);
+  renderBaseTitleFileCandidates(product, $("base-maintenance-title-input")?.value || "");
   $("base-maintenance-description").value = product.description || "";
   renderBaseMaintenanceCategoryInput();
   loadBaseCategoryAttributeFields();
@@ -15083,6 +15107,7 @@ document.addEventListener("input", (event) => {
   }
   if (target instanceof HTMLInputElement && target.id === "base-maintenance-title-input") {
     updateBaseTitleLengthHint();
+    renderBaseTitleFileCandidates(state.editingBaseProduct, target.value);
     return;
   }
   if (target instanceof HTMLInputElement && target.id === "nas-browser-filter") {

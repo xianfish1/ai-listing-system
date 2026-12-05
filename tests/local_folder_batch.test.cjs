@@ -91,6 +91,21 @@ test('uploads 标题.txt / title.txt with its product folder, other txt files st
   assert.equal(plan.filteredFileCount, 1);
 });
 
+test('uploads 英文产品标题.txt too, notes.txt still filtered', () => {
+  const plan = batch.planLocalFolderImport([
+    file('批次/ND00016 时透无一郎/主图.jpg', 3),
+    file('批次/ND00016 时透无一郎/英文产品标题.txt', 10),
+    file('批次/ND00016 时透无一郎/备注.txt', 11),
+  ], SUPPORTED);
+
+  assert.equal(plan.mode, 'single');
+  assert.deepEqual(plan.groups[0].manifest, [
+    { path: 'ND00016 时透无一郎/主图.jpg', size_bytes: 3 },
+    { path: 'ND00016 时透无一郎/英文产品标题.txt', size_bytes: 10 },
+  ]);
+  assert.equal(plan.filteredFileCount, 1);
+});
+
 test('skips transparent artwork files before uploading', () => {
   const plan = batch.planLocalFolderImport([
     file('AL0004/A白色.jpg', 3),

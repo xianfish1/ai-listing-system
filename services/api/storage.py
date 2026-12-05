@@ -5232,7 +5232,7 @@ def delete_store_listing_copies(listing_copy_ids: list[str]) -> dict[str, Any]:
 
 
 def create_base_product_from_folder(payload: dict[str, Any]) -> dict[str, Any] | None:
-    from services.api.product_title_file import read_title_file
+    from services.api.product_title_file import read_title_candidates
     from workers.asset_scanner.scanner import scan_asset_root
 
     root_path = Path(payload.get("root_path") or payload.get("asset_root") or "").expanduser()
@@ -5251,9 +5251,13 @@ def create_base_product_from_folder(payload: dict[str, Any]) -> dict[str, Any] |
     if not assets:
         return None
 
-    # 商品目录里的 标题.txt / title.txt：操作员自己写好的标题，导入时直接采用。
+    # 商品目录里的 标题.txt / title.txt / 英文产品标题.txt：操作员自己写好的标题，
+    # 导入时直接采用。文件里可能写了多个候选标题：第一条当默认标题，其余存进
+    # title_candidates，维护弹窗里可以点选替换。
     # 有它就不再让 AI 另写标题（见 main._enrich_with_vision_listing 的 title_source 判断）。
-    title_from_file = re.sub(r"\s+", " ", read_title_file(root_path)).strip()
+    title_candidates = [re.sub(r"\s+", " ", item).strip() for item in read_title_candidates(root_path)]
+    title_candidates = [item for item in title_candidates if item]
+    title_from_file = title_candidates[0] if title_candidates else ""
 
     now = utc_now()
     group_id = _most_common([asset.get("group_id") for asset in assets]) or _derive_group_from_path(str(root_path))
@@ -5302,6 +5306,9 @@ def create_base_product_from_folder(payload: dict[str, Any]) -> dict[str, Any] |
         # 空 = 没有标题文件（仍走原来的 AI 生成/维护弹窗手填）。
         "listing_title": title_from_file,
         "title_source": "title_file" if title_from_file else "",
+        # 标题文件里的其它候选（不含默认标题；默认标题已在 listing_title）。
+        # 维护弹窗把它们在标题框下面列出来，点一下即填入。
+        "title_candidates": title_candidates[1:],
         "asset_root": str(root_path),
         "main_image": main.get("file_name") if main else "",
         "product_images": product_images,

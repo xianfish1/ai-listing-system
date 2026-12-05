@@ -16,13 +16,18 @@
     return dot >= 0 ? value.slice(dot).toLowerCase() : '';
   }
 
-  // 商品目录里的标题文件（标题.txt / title.txt）：跟素材一起上传，导入时后端用它
-  // 当商品标题，不再让 AI 另写。名单与后端 services/api/product_title_file.py 一致；
-  // 其它 .txt（备注、素材清单）照旧不上传。
-  const TITLE_FILE_NAMES = new Set(['标题.txt', 'title.txt']);
+  // 商品目录里的标题文件（标题.txt / title.txt / 英文产品标题.txt…）：跟素材一起上传，
+  // 导入时后端用它当商品标题，不再让 AI 另写。判定与后端
+  // services/api/product_title_file.py 一致；其它 .txt（备注、素材清单）照旧不上传。
+  const TITLE_ENGLISH_STEMS = new Set(['title', 'titles', 'producttitle', 'englishtitle', 'englishtitles', 'listingtitle']);
 
   function isTitleFileName(name) {
-    return TITLE_FILE_NAMES.has(String(name || '').trim().toLowerCase());
+    const value = String(name || '').trim();
+    if (!/\.txt$/i.test(value)) return false;
+    const stem = value.replace(/\.[^.]*$/, '').trim();
+    if (!stem) return false;
+    if (stem.includes('标题')) return true;
+    return TITLE_ENGLISH_STEMS.has(stem.replace(/[\s_\-]+/g, '').toLowerCase());
   }
 
   // 透明图（前胸/后背/袖口透明图、透明底…）只用于生产打样，导入商品时不导入。

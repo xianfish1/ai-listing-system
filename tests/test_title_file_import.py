@@ -30,8 +30,33 @@ def test_title_file_name_matches_only_the_two_agreed_names() -> None:
     assert is_title_file_name("标题.txt")
     assert is_title_file_name("Title.TXT")
     assert is_title_file_name("sub/标题.txt")
+    assert is_title_file_name("英文产品标题.txt")
+    assert is_title_file_name("product_title.txt")
     assert not is_title_file_name("notes.txt")
     assert not is_title_file_name("标题.docx")
+
+
+def test_multi_title_file_defaults_to_first_and_keeps_others_as_candidates(tmp_path: Path) -> None:
+    folder = _folder(tmp_path, name="ND00016 时透无一郎")
+    (folder / "英文产品标题.txt").write_text(
+        "ND00016 时透无一郎\r\n\r\n"
+        "选项1（88字符）\r\n"
+        "Muichiro Tokito tshirt for men Mist Hashira Cartoon Print Casual Short Sleeve tee Unisex\r\n"
+        "中文：时透无一郎·霞柱主题卡通印花T恤，男士休闲短袖，男女通用。\r\n\r\n"
+        "选项2（88字符）\r\n"
+        "Muichiro Tokito tshirt for men Anime Panels Cartoon Print Casual Short Sleeve tee Unisex\r\n"
+        "中文：时透无一郎·动漫分格主题卡通印花T恤，男士休闲短袖，男女通用。\r\n\r\n",
+        encoding="utf-8",
+    )
+
+    product = storage.create_base_product_from_folder({"root_path": str(folder), "category": "POD 男装T恤"})
+
+    first = "Muichiro Tokito tshirt for men Mist Hashira Cartoon Print Casual Short Sleeve tee Unisex"
+    second = "Muichiro Tokito tshirt for men Anime Panels Cartoon Print Casual Short Sleeve tee Unisex"
+    assert product["listing_title"] == first
+    assert product["title_source"] == "title_file"
+    assert product["title_candidates"] == [second]
+    assert read_title_file(folder) == first
 
 
 def test_import_uses_utf8_title_file_and_marks_its_source(tmp_path: Path) -> None:
