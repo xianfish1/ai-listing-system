@@ -10363,6 +10363,9 @@ async function createStoreTemplate() {
         file_name: item.file_name || "",
         preview_url: item.preview_url || "",
       })),
+      // 自动补全到 9 张（可选，默认关，全部刊登模式）：商品图 + 固定图仍不足 9 张时，
+      // 从主图开始把商品图再补一轮（最多重复一次）。
+      product_images_autofill_to_nine: Boolean($("store-template-product-images-autofill")?.checked),
       // 选择模板时页面上没有可引用的尺码图地址，自动化要拿这里上传的那张图插到
       // 描述末尾；没上传才回落到模板自带的预览图（采集到的模板才有）。
       // 目录里查不到那张尺码图模板时沿用正在编辑的模板原值，别把资产一起清空。
@@ -10868,6 +10871,10 @@ async function openStoreTemplateEditor(templateId) {
     }))
     .filter((item) => item.asset_id);
   renderFixedProductImages();
+  // 自动补全到 9 张：缺字段的存量模板按「关」显示（与后端默认一致）。
+  if ($("store-template-product-images-autofill")) {
+    $("store-template-product-images-autofill").checked = template.product_images_autofill_to_nine === true;
+  }
   if ($("store-template-strip-parentheses")) $("store-template-strip-parentheses").checked = template.sku_strip_parentheses !== false;
   // 缺字段的存量模板按「开」显示（与后端 _size_chart_last_product_image_enabled 一致）。
   if ($("store-template-size-chart-last-image")) {
@@ -10959,6 +10966,9 @@ async function openNewStoreTemplateEditor() {
   state.cnscPricePreview = null;
   state.fixedProductImages = [];
   renderFixedProductImages();
+  if ($("store-template-product-images-autofill")) {
+    $("store-template-product-images-autofill").checked = false;
+  }
   updateCnscTemplateVisibility();
   const sku = $("store-template-sku-template"); if (sku) sku.value = "{main_sku}_{color}||{size}";
   if ($("store-template-strip-parentheses")) $("store-template-strip-parentheses").checked = true;
@@ -11716,7 +11726,9 @@ function renderFixedProductImages() {
   if (counter) counter.textContent = `${state.fixedProductImages.length}/${FIXED_PRODUCT_IMAGE_MAX} 张`;
   if (!list) return;
   if (!state.fixedProductImages.length) {
-    list.innerHTML = '<div class="empty-state">还没有固定产品图（商品图不足 9 张时按这里的顺序补在后面）</div>';
+    list.innerHTML = $("store-template-product-images-autofill")?.checked
+      ? '<div class="empty-state">还没有固定产品图（商品图不足 9 张时会自动从主图开始补一轮商品图）</div>'
+      : '<div class="empty-state">还没有固定产品图（商品图不足 9 张时按这里的顺序补在后面）</div>';
     return;
   }
   list.innerHTML = state.fixedProductImages
@@ -12049,12 +12061,17 @@ function renderListingCopyProductImages() {
   const fixedImages = Array.isArray(state.editingListingCopy?.fixed_product_images)
     ? state.editingListingCopy.fixed_product_images
     : [];
+  const autofillToNine = state.editingListingCopy?.product_images_autofill_to_nine === true;
   const hint = $("listing-copy-fixed-product-images-hint");
   if (hint) {
-    hint.hidden = fixedImages.length === 0;
-    hint.textContent = fixedImages.length
-      ? `模板固定产品图 ${fixedImages.length} 张会按顺序补在这些商品图后面（商品图满 9 张就不补；要改去店铺模板的「固定产品图」）。`
-      : "";
+    hint.hidden = fixedImages.length === 0 && !autofillToNine;
+    if (fixedImages.length) {
+      hint.textContent = `模板固定产品图 ${fixedImages.length} 张会按顺序补在这些商品图后面（商品图满 9 张就不补；要改去店铺模板的「固定产品图」）。${autofillToNine ? "模板开了「自动补全到 9 张」：仍不足 9 张时会从主图开始把商品图再补一轮（最多重复一次）。" : ""}`;
+    } else {
+      hint.textContent = autofillToNine
+        ? "模板开了「自动补全到 9 张」：商品图不足 9 张时会从主图开始把商品图再补一轮（最多重复一次）。"
+        : "";
+    }
   }
 }
 
@@ -15045,6 +15062,11 @@ document.addEventListener("change", (event) => {
   if (target.id === "base-product-image-upload" && target.files?.length) {
     uploadBaseProductProductImages([...target.files]).catch((error) => operationError(error, "上传商品图失败"));
     target.value = "";
+    return;
+  }
+  if (target.id === "store-template-product-images-autofill") {
+    // 勾选状态影响固定图空态文案（「会从主图开始补一轮」），勾/取消都重画一次。
+    renderFixedProductImages();
     return;
   }
   if (target.id === "store-template-size-chart-upload" && target.files?.[0]) {

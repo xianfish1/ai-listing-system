@@ -8,6 +8,9 @@
 
 覆盖：归一化（丢未知资产 / 去重 / 上限）、模板存盘与局部更新、副本快照与模板同步、
 `_build_browser_inputs` 的补位与尺码表末位、掉线文件跳过、UI 静态契约。
+
+2026-12-08 加「自动补全到 9 张」（模板开关，默认关）：商品图 + 固定图仍不足 9 张时，
+从主图开始把商品图按顺序再补一轮（最多重复一次），还不够就保持现状；尺码表末位逻辑不变。
 """
 
 from __future__ import annotations
@@ -313,6 +316,197 @@ def test_duplicate_fixed_image_is_skipped(tmp_path: Path) -> None:
     assert _names(inputs["product_image_form_paths"]) == ["same.png"]
 
 
+def test_autofill_repeats_product_images_once_then_stops(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=3,
+        fixed_count=0,
+        folder_name="AL1101 Auto",
+        template_overrides={
+            "product_images_autofill_to_nine": True,
+            "size_chart_as_last_product_image": False,
+        },
+    )
+    inputs = _browser_inputs(copy)
+
+    # 3 张商品图补一轮还是只有 6 张：最多重复一次，不会无限凑。
+    assert _names(inputs["product_image_form_paths"]) == [
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+    ]
+    assert inputs["auto_filled_product_images"] == 3
+    # 真实产品图列表不动。
+    assert _names(inputs["product_image_paths"]) == ["model1.jpg", "model2.jpg", "model3.jpg"]
+
+
+def test_autofill_fills_to_nine_after_fixed_images(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=5,
+        fixed_count=2,
+        folder_name="AL1102 Auto",
+        template_overrides={
+            "product_images_autofill_to_nine": True,
+            "size_chart_as_last_product_image": False,
+        },
+    )
+    inputs = _browser_inputs(copy)
+    fixed_names = [Path(item["file_path"]).name for item in copy["fixed_product_images"]]
+
+    # 5 商品 + 2 固定 = 7，还缺 2 张：从主图开始补 model1、model2。
+    assert _names(inputs["product_image_form_paths"]) == [
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+        "model4.jpg",
+        "model5.jpg",
+        *fixed_names,
+        "model1.jpg",
+        "model2.jpg",
+    ]
+    assert len(inputs["product_image_form_paths"]) == storage.PRODUCT_IMAGE_LIMIT
+    assert inputs["auto_filled_product_images"] == 2
+    assert inputs["fixed_product_images_applied"] == 2
+    assert inputs["fixed_product_images_skipped"] == []
+
+
+def test_autofill_keeps_the_size_chart_in_the_last_slot(tmp_path: Path) -> None:
+    template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=4,
+        fixed_count=0,
+        folder_name="AL1103 Auto Chart",
+        template_overrides={"product_images_autofill_to_nine": True},
+    )
+    inputs = _browser_inputs(copy)
+
+    # 4 张商品图补一轮 = 8 张，尺码表照旧追加到最后一张（不预留空位）。
+    assert _names(inputs["product_image_form_paths"]) == [
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+        "model4.jpg",
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+        "model4.jpg",
+        Path(template["default_size_chart_path"]).name,
+    ]
+    assert inputs["auto_filled_product_images"] == 4
+    assert inputs["size_chart_last_product_image"] is True
+
+
+def test_autofill_does_not_duplicate_when_the_size_chart_takes_the_ninth(tmp_path: Path) -> None:
+    template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=8,
+        fixed_count=0,
+        folder_name="AL1103B Auto Chart Eight",
+        template_overrides={"product_images_autofill_to_nine": True},
+    )
+    inputs = _browser_inputs(copy)
+
+    # 8 张商品图已经占满「尺码表之前的 8 个位置」：不补重复图，末位仍是尺码表。
+    assert _names(inputs["product_image_form_paths"]) == [
+        *[f"model{index}.jpg" for index in range(1, 9)],
+        Path(template["default_size_chart_path"]).name,
+    ]
+    assert inputs["auto_filled_product_images"] == 0
+    assert inputs["size_chart_last_product_image"] is True
+
+
+def test_autofill_leaves_no_room_when_fixed_images_fill_the_last_slot(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=8,
+        fixed_count=2,
+        folder_name="AL1104 Auto Full",
+        template_overrides={
+            "product_images_autofill_to_nine": True,
+            "size_chart_as_last_product_image": False,
+        },
+    )
+    inputs = _browser_inputs(copy)
+    fixed_names = [Path(item["file_path"]).name for item in copy["fixed_product_images"]]
+
+    # 8 商品 + 1 固定 = 9，第二张固定图没空位；自动补全不需要出手。
+    assert _names(inputs["product_image_form_paths"]) == [f"model{index}.jpg" for index in range(1, 9)] + [fixed_names[0]]
+    assert inputs["auto_filled_product_images"] == 0
+    assert inputs["fixed_product_images_applied"] == 1
+    assert [item["reason"] for item in inputs["fixed_product_images_skipped"]] == ["no_slot"]
+
+
+def test_autofill_does_nothing_when_product_images_already_reach_nine(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=9,
+        fixed_count=0,
+        folder_name="AL1105 Auto Nine",
+        template_overrides={
+            "product_images_autofill_to_nine": True,
+            "size_chart_as_last_product_image": False,
+        },
+    )
+    inputs = _browser_inputs(copy)
+
+    assert _names(inputs["product_image_form_paths"]) == [f"model{index}.jpg" for index in range(1, 10)]
+    assert inputs["auto_filled_product_images"] == 0
+
+
+def test_autofill_is_off_by_default(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=3,
+        fixed_count=0,
+        folder_name="AL1106 Auto Off",
+        template_overrides={"size_chart_as_last_product_image": False},
+    )
+    inputs = _browser_inputs(copy)
+
+    assert _names(inputs["product_image_form_paths"]) == ["model1.jpg", "model2.jpg", "model3.jpg"]
+    assert inputs["auto_filled_product_images"] == 0
+
+
+def test_autofill_flag_persists_snapshots_and_syncs(tmp_path: Path) -> None:
+    # 新建模板保存开关；只改模板名的局部更新不丢。
+    template = storage.create_store_template(
+        {
+            "store_name": "POD 菲律宾",
+            "platform": "shopee",
+            "country": "PH",
+            "currency": "PHP",
+            "template_name": "Autofill",
+            "product_images_autofill_to_nine": True,
+            **_transaction_defaults(),
+        }
+    )
+    assert template["product_images_autofill_to_nine"] is True
+    saved = storage.update_store_template(template["id"], {"template_name": "Autofill Renamed"})
+    assert saved["product_images_autofill_to_nine"] is True
+
+    # 副本快照带开关；模板改动会同步到已有副本。
+    template2, copy, _base = _make_copy(
+        tmp_path,
+        image_count=3,
+        fixed_count=0,
+        folder_name="AL1107 Auto Sync",
+        template_overrides={"product_images_autofill_to_nine": True},
+    )
+    assert copy["product_images_autofill_to_nine"] is True
+    storage.update_store_template(template2["id"], {"product_images_autofill_to_nine": False})
+    synced = storage.get_item("store_listing_copies", copy["id"])
+    assert synced["product_images_autofill_to_nine"] is False
+
+    # 「另存到别的店铺」走 reusable_fields 白名单：字段必须在里面，否则换店就丢开关。
+    source = (PROJECT_ROOT / "services" / "api" / "storage.py").read_text(encoding="utf-8")
+    reusable_block = source.split("reusable_fields = (", 1)[1].split("\n    )", 1)[0]
+    assert '"product_images_autofill_to_nine"' in reusable_block
+
+
 def test_ui_exposes_the_fixed_product_images_control() -> None:
     html = (PROJECT_ROOT / "apps" / "web" / "index.html").read_text(encoding="utf-8")
     script = (PROJECT_ROOT / "apps" / "web" / "app.js").read_text(encoding="utf-8")
@@ -321,15 +515,23 @@ def test_ui_exposes_the_fixed_product_images_control() -> None:
         'id="store-template-fixed-product-images-list"',
         'id="store-template-fixed-product-images-picker-btn"',
         'id="store-template-fixed-product-images-upload"',
+        # 「自动补全到 9 张」开关（默认关）。
+        'id="store-template-product-images-autofill"',
     ):
         assert control_id in html
     assert "固定产品图（可选）" in html
+    assert "自动补全到 9 张" in html
     assert "feature=store-template-fixed-product-images-v1" in html
+    assert "feature=product-images-autofill-v1" in html
 
     assert "fixed_product_images: state.fixedProductImages.map" in script
     assert "state.fixedProductImages = (Array.isArray(template.fixed_product_images)" in script
     assert "state.fixedProductImages = [];" in script
     assert '"/api/uploads/template-product-image"' in script
+    # 开关：保存 payload、回显、新建模板重置。
+    assert 'product_images_autofill_to_nine: Boolean($("store-template-product-images-autofill")?.checked)' in script
+    assert "template.product_images_autofill_to_nine === true" in script
+    assert '$("store-template-product-images-autofill").checked = false' in script
 
     # 副本编辑器：商品图下面只读提示「模板固定产品图 N 张会补在后面」。
     assert 'id="listing-copy-fixed-product-images-hint"' in html

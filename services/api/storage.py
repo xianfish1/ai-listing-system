@@ -3463,6 +3463,8 @@ def _copy_store_template_payload(
         "size_chart_as_last_product_image",
         # 固定产品图是模板里的本地上传，换店铺/换账号照抄（操作员不用重传）。
         "fixed_product_images",
+        # 「自动补全到 9 张」也是模板图像口径，另存时跟着走。
+        "product_images_autofill_to_nine",
         "stock",
         "weight_kg",
         "package_length_cm",
@@ -4900,6 +4902,15 @@ def update_store_template(template_id: str, payload: dict[str, Any]) -> dict[str
                     if listing_copy.get("template_id") != template_id:
                         continue
                     listing_copy["fixed_product_images"] = deepcopy(fixed_images)
+                    listing_copy["updated_at"] = now
+            # 「自动补全到 9 张」同样是模板-owned 开关：一起同步到已有副本，
+            # 否则存量副本还按旧口径只补空位。
+            if "product_images_autofill_to_nine" in payload:
+                autofill = bool(updated.get("product_images_autofill_to_nine"))
+                for listing_copy in data.get("store_listing_copies", []):
+                    if listing_copy.get("template_id") != template_id:
+                        continue
+                    listing_copy["product_images_autofill_to_nine"] = autofill
                     listing_copy["updated_at"] = now
             save(data)
             return deepcopy(template)
@@ -9812,6 +9823,10 @@ def _normalize_store_template_payload(payload: dict[str, Any], *, now: str) -> d
         # 这里按顺序补在后面，只补空位（商品图满 9 张就不加）；尺码表仍固定最后一张。
         # 只能来自本地上传（asset_id → 服务端解析磁盘路径）。
         "fixed_product_images": _normalize_fixed_product_images(payload.get("fixed_product_images")),
+        # 自动补全到 9 张（可选，跟随店铺模板，默认关）：商品图 + 固定图仍不足 9 张时，
+        # 从主图开始把商品图按顺序再补一轮（最多重复一次）；还不够就保持现状。
+        # 尺码表末位逻辑不受影响（补图之后它照样可能替换第 9 张）。
+        "product_images_autofill_to_nine": bool(payload.get("product_images_autofill_to_nine")),
         # 描述配图上限（店铺级覆盖，含尺码表那张）：""=跟随站点策略（MY 3 / ID 0），
         # 0=描述里不插图，N=最多 N 张。站点国家配错时用它兜底（2026-11-20 MY 店配成 PH）。
         "description_media_max_images": _description_media_limit(payload.get("description_media_max_images")),
@@ -10107,6 +10122,17 @@ def _size_chart_last_product_image_enabled(source: dict[str, Any]) -> bool:
     return source.get("size_chart_as_last_product_image") not in (False, "false", 0, "0")
 
 
+def _product_images_autofill_to_nine_enabled(source: dict[str, Any]) -> bool:
+    """店铺模板「自动补全到 9 张」开关（跟随模板，默认关）。
+
+    开启后：商品图 + 固定产品图仍不足 9 张时，从主图开始把商品图按顺序
+    再补一轮（商品图最多重复一次）；还不够就保持现状。尺码表末位逻辑不受影响。
+    """
+    if not isinstance(source, dict):
+        return False
+    return bool(source.get("product_images_autofill_to_nine"))
+
+
 def _size_chart_fields_from_template(template: dict[str, Any]) -> dict[str, str]:
     size_chart_path = str(template.get("default_size_chart_path") or "").strip()
     if not size_chart_path:
@@ -10272,6 +10298,8 @@ def _build_store_listing_copy(
         "product_images": list(base.get("product_images") or []),
         # 模板「固定产品图」快照：商品图之后补位用（模板 owned，副本只读不改）。
         "fixed_product_images": deepcopy(template.get("fixed_product_images") or []),
+        # 「自动补全到 9 张」快照：商品图 + 固定图不足 9 张时重复一轮商品图。
+        "product_images_autofill_to_nine": bool(template.get("product_images_autofill_to_nine")),
         "size_chart_image": size_chart["size_chart_image"],
         "size_chart_image_path": size_chart["size_chart_image_path"],
         "recognized_colors": list(base.get("recognized_colors") or []),
@@ -11210,6 +11238,28 @@ def _build_browser_inputs(
         seen_form_paths.add(raw_path)
         product_image_form_paths.append(raw_path)
         fixed_product_image_paths.append(raw_path)
+    # 「自动补全到 9 张」（模板开关，默认关）：商品图 + 固定图仍不足 9 张时，
+    # 从主图（product_image_paths[0]）开始按顺序把商品图再补一轮，最多重复一次；
+    # 还不够就保持现状。固定图不参与重复；补出来的重复是有意为之，
+    # 所以绕开上面的 seen_form_paths 去重。必须排在尺码表末位逻辑之前。
+    # 尺码表要占末位（本土/3PF 开关开且图在）时只补到第 8 张：第 9 张留给它，
+    # 免得刚补的重复图下一秒又被尺码表挤掉。
+    auto_fill_target = PRODUCT_IMAGE_LIMIT
+    if (
+        product_image_form_paths
+        and is_local_like(listing_copy.get("listing_mode"))
+        and _size_chart_last_product_image_enabled(listing_copy)
+        and str(size_chart_image_path or "").strip()
+        and Path(str(size_chart_image_path)).is_file()
+    ):
+        auto_fill_target = PRODUCT_IMAGE_LIMIT - 1
+    auto_filled_product_images = 0
+    if _product_images_autofill_to_nine_enabled(listing_copy) and product_image_paths:
+        for path in product_image_paths:
+            if len(product_image_form_paths) >= auto_fill_target:
+                break
+            product_image_form_paths.append(path)
+            auto_filled_product_images += 1
     size_chart_last_product_image = False
     size_chart_slot_skipped = ""
     if (
@@ -11346,6 +11396,8 @@ def _build_browser_inputs(
         "fixed_product_image_paths": fixed_product_image_paths,
         "fixed_product_images_applied": len(fixed_product_image_paths),
         "fixed_product_images_skipped": fixed_product_images_skipped,
+        # 「自动补全到 9 张」实际重复补进去的商品图张数（0 = 没启用或已经够 9 张）。
+        "auto_filled_product_images": auto_filled_product_images,
         "size_chart_last_product_image": size_chart_last_product_image,
         # 开关开着但这一单没能放进去时的原因（"" = 正常）。
         "size_chart_slot_skipped": size_chart_slot_skipped,
