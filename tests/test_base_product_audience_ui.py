@@ -22,9 +22,9 @@ def test_app_js_declares_the_four_audience_buckets() -> None:
     assert 'men: "男装"' in script
     assert 'women: "女装"' in script
     assert 'BASE_PRODUCT_AUDIENCE_ORDER = ["boys", "girls", "men", "women"]' in script
-    # 分类行只放男童/女童：男装/女装已经在二级分类里由「上架期望类目」占用，
-    # 同名不同数会让人分不清点哪个（卡片徽标仍是四个人群）。
-    assert 'BASE_PRODUCT_AUDIENCE_CHIP_ORDER = ["boys", "girls"]' in script
+    # 2026-12-08 起分类行四枚人群 chip 全放（男装/女装也进分类行）：
+    # 人群 key 带 audience: 前缀，和重名的「上架期望类目」chip 不冲突。
+    assert 'BASE_PRODUCT_AUDIENCE_CHIP_ORDER = ["boys", "girls", "men", "women"]' in script
 
 
 def test_audience_comes_from_the_title_not_from_attributes() -> None:
@@ -71,3 +71,5 @@ def test_audience_styles_and_asset_versions_exist() -> None:
 
     # 静态资源版本：styles.css + app.js 各一处，旧标签页才会拉到新代码。
     assert html.count("base-product-audience-v1") == 2
+    # 2026-12-08 分类行补上男装/女装 chip，版本号同步 bump。
+    assert html.count("base-product-audience-chips-men-women-v1") == 2

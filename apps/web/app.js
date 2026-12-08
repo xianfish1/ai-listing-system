@@ -38,8 +38,9 @@ const state = {
   baseProductRetryRunning: false, // 批量 AI 重识别进行中：防重复点击，按钮置灰
   baseRetrySkills: [],            // 「重新识别标题」下拉里可选的标题规则
   baseRetrySkillsLoaded: false,   // 规则列表只拉一次；失败后可重试
-  // 分类行三个轴各自独立、同时生效（AND）：阶段（首次导入/未复制/…）、人群（男童/女童）、
-  // 商品类目（未分类/女装…）。选了男童不会把「首次导入」甩掉，可以叠着筛。
+  // 分类行三个轴各自独立、同时生效（AND）：阶段（首次导入/未复制/…）、
+  // 人群（男童/女童/男装/女装）、商品类目（未分类/女装…）。选了男童不会把
+  // 「首次导入」甩掉，可以叠着筛。
   baseProductCategoryFilter: "",
   baseProductStageFilter: "",
   baseProductAudienceFilter: "",
@@ -4877,9 +4878,11 @@ const BASE_PRODUCT_AUDIENCE_LABELS = { boys: "男童", girls: "女童", men: "�
 
 const BASE_PRODUCT_AUDIENCE_ORDER = ["boys", "girls", "men", "women"];
 
-// 分类行只放男童/女童两枚人群 chip：「男装 / 女装」已经在二级分类里由「上架期望类目」
-// 占用（同名不同数会让人分不清点哪个），卡片徽标四个人群照常显示。
-const BASE_PRODUCT_AUDIENCE_CHIP_ORDER = ["boys", "girls"];
+// 分类行的人群 chip 四枚全放（男童 / 女童 / 男装 / 女装）。
+// 2026-12-08 起男装 / 女装也进分类行（此前只放男童 / 女童，怕跟上架期望类目里的
+// 「男装 / 女装」重名）：人群 chip 的 key 是 `audience:men` / `audience:women`，
+// 类目 chip 的 key 是类目名，互不冲突，重名只是并排显示，点哪个就筛哪个轴。
+const BASE_PRODUCT_AUDIENCE_CHIP_ORDER = ["boys", "girls", "men", "women"];
 
 // \b 边界很关键：woman 里的 man、women 里的 men、boyfriend 里的 boy 都不能误判。
 // '?s? 是为了认 Mens / Womens / Boy's 这类电商标题里常见的写法。
@@ -4994,7 +4997,7 @@ function renderBaseProductFilterBar() {
     chips.push(`<button type="button" class="chip chip--stage chip--stage-${stage}${stageActive === stage ? " chip--active" : ""}" data-base-category-filter="${escapeHtml(key)}" title="${escapeHtml(BASE_PRODUCT_STAGE_HINTS[stage] || "")}">${escapeHtml(baseProductStageLabel(stage))}<span class="chip-count">${stageCounts.get(stage) || 0}</span></button>`);
   }
   chips.push(`<span class="chip-divider" aria-hidden="true"></span>`);
-  // 二级分类第一组 = 人群快速选择（男童 / 女童，按标题关键词判断），
+  // 二级分类第一组 = 人群快速选择（男童 / 女童 / 男装 / 女装，按标题关键词判断），
   // 放在「未分类」等商品类目 chip 前面一起选。
   for (const audience of BASE_PRODUCT_AUDIENCE_CHIP_ORDER) {
     const key = `audience:${audience}`;
