@@ -374,6 +374,37 @@ def test_autofill_fills_to_nine_after_fixed_images(tmp_path: Path) -> None:
     assert inputs["fixed_product_images_skipped"] == []
 
 
+def test_autofill_repeats_product_images_only_never_fixed_images(tmp_path: Path) -> None:
+    _template, copy, _base = _make_copy(
+        tmp_path,
+        image_count=3,
+        fixed_count=3,
+        folder_name="AL1102B Auto Only Product",
+        template_overrides={
+            "product_images_autofill_to_nine": True,
+            "size_chart_as_last_product_image": False,
+        },
+    )
+    inputs = _browser_inputs(copy)
+    names = _names(inputs["product_image_form_paths"])
+    fixed_names = [Path(item["file_path"]).name for item in copy["fixed_product_images"]]
+
+    # 3 商品 + 3 固定 = 6，补的一轮只能是商品图（各再来一次），固定图各只出现一次。
+    assert names == [
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+        *fixed_names,
+        "model1.jpg",
+        "model2.jpg",
+        "model3.jpg",
+    ]
+    for fixed_name in fixed_names:
+        assert names.count(fixed_name) == 1, f"固定图不该被重复：{fixed_name}"
+    assert inputs["auto_filled_product_images"] == 3
+    assert inputs["fixed_product_images_applied"] == 3
+
+
 def test_autofill_keeps_the_size_chart_in_the_last_slot(tmp_path: Path) -> None:
     template, copy, _base = _make_copy(
         tmp_path,
