@@ -7522,7 +7522,18 @@ async function fillSkuGrid(frame, task) {
       if (globalMode) row[cnscFields.global_price] = sku.global_price_cny || price.global_price_cny || '';
       else setGridValue(row, columns, columnDefs, ['price', 'original_price', 'originalPrice', 'sitePrice'], price.normal_price || price.price || '', ['价格']);
       if (!globalMode) setGridValue(row, columns, columnDefs, ['discountPrice', 'discount_price', 'salePrice', 'promotionPrice'], price.sale_price || price.discount_price || '', ['售价', '折扣价']);
-      const transaction = grid.transaction_information || grid.transaction_info || sku;
+      // 行库存优先：模板「库存清零颜色」会把单行写成 0，本土/3PF 的单列库存必须
+      // 按行填；行值为空才回退副本统一库存（老数据行值=副本库存，页面输出不变）。
+      const baseTransaction = grid.transaction_information || grid.transaction_info || {};
+      const rawRowStock = sku && sku.stock;
+      const rowStock = (() => {
+        if (rawRowStock === undefined || rawRowStock === null || String(rawRowStock).trim() === '') return null;
+        const value = Number(rawRowStock);
+        return Number.isFinite(value) && value >= 0 ? value : null;
+      })();
+      const transaction = rowStock === null
+        ? (Object.keys(baseTransaction).length ? baseTransaction : sku)
+        : { ...baseTransaction, stock: rowStock };
       if (globalMode) {
         // 马帮把 泰国/广州/菲律宾仓库存 三列当必填：留空保存/发布时报错，0 是合法值。
         // 逐仓解析：SKU 自带值 → 副本级默认 → 0。空 dict 在 JS 里是真值，不能整行
@@ -7601,8 +7612,19 @@ function resolveCNSCWarehouseStock(sku, grid, code) {
 // 总库存（task.sku_grid.skus[].stock），没有才退回三仓之和。留空会让马帮在保存时
 // 报「交易信息 N 必填项未填」，保存被静默拒绝（现场 2026-11-17：70 行全部空 → 70 未填）。
 function resolveCNSCSkuStock(sku, grid) {
-  const direct = Number(sku && sku.stock);
-  if (Number.isFinite(direct) && direct >= 0) return direct;
+  // 行库存显式写了（含 0）就用行值；空串/null 是「没设置」，先回退副本统一库存，
+  // 再回退三仓之和。DOM 直填、读回与保存前审计共用这个函数，口径必须一致。
+  const raw = sku && sku.stock;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const direct = Number(raw);
+    if (Number.isFinite(direct) && direct >= 0) return direct;
+  }
+  const transaction = (grid && (grid.transaction_information || grid.transaction_info)) || {};
+  const rawCopyStock = transaction.stock;
+  if (rawCopyStock !== undefined && rawCopyStock !== null && String(rawCopyStock).trim() !== '') {
+    const copyStock = Number(rawCopyStock);
+    if (Number.isFinite(copyStock) && copyStock >= 0) return copyStock;
+  }
   const total = ['TH', 'CN_GZ', 'PH']
     .map((code) => resolveCNSCWarehouseStock(sku, grid, code))
     .reduce((sum, value) => sum + value, 0);
@@ -9386,6 +9408,7 @@ module.exports = {
   buildCNSCDomGridPlan,
   validateCNSCDomGridReadback,
   resolveCNSCWarehouseStock,
+  resolveCNSCSkuStock,
   expectedCNSCDomRows,
   validateCNSCTaskPayload,
   readCNSCSitePriceSnapshot,

@@ -3466,6 +3466,8 @@ def _copy_store_template_payload(
         # 「自动补全到 9 张」也是模板图像口径，另存时跟着走。
         "product_images_autofill_to_nine",
         "stock",
+        # 模板级清零颜色与店铺无关（按颜色名匹配），另存到别的店铺也照抄。
+        "zero_stock_colors",
         "weight_kg",
         "package_length_cm",
         "package_width_cm",
@@ -8717,6 +8719,50 @@ def _normalize_recognized_colors(value: Any) -> list[str]:
     return result
 
 
+def _normalize_zero_stock_colors(value: Any) -> list[str]:
+    """模板级「库存清零颜色」：这些颜色的所有尺码库存写 0。
+
+    输入可以是逗号串（``Brown,Purple``）或数组；颜色名按 ``normalize_color_label``
+    规范化，纯中文色名再归到英文色板（棕色→Brown），比较键用 ``_color_match_key``
+    （忽略空格与大小写，``Light Purple`` 与 ``LightPurple`` 视为同一个）。
+    """
+    if isinstance(value, str):
+        items = [item.strip() for item in re.split(r"[,，、;；\n]+", value) if item.strip()]
+    elif isinstance(value, list):
+        items = [str(item or "").strip() for item in value if str(item or "").strip()]
+    else:
+        items = []
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        label = normalize_color_label(item)
+        if not label:
+            continue
+        if not any(ch.isascii() for ch in label):
+            # 延迟导入：vision_listing 反过来 import storage，模块级会循环。
+            from services.api.vision_listing import snap_color_to_palette
+
+            label = snap_color_to_palette(label) or label
+        key = _color_match_key(label)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(label)
+    return result[:30]
+
+
+def _zero_stock_color_keys(colors: Any) -> set[str]:
+    return {
+        _color_match_key(color)
+        for color in (colors or [])
+        if str(color or "").strip()
+    }
+
+
+def _color_matches_zero_stock(color: Any, zero_keys: set[str]) -> bool:
+    return bool(zero_keys) and _color_match_key(color) in zero_keys
+
+
 def _normalize_recognized_sizes(value: Any) -> list[str]:
     """Normalize an AI/manual size list: split strings on commas/newlines, trim,
     de-dupe case-insensitively, keep order."""
@@ -8828,6 +8874,8 @@ def _replace_listing_skus_and_prices(
     data.setdefault("listing_skus", [])
     data.setdefault("listing_prices", [])
     skus = _generate_listing_skus(base, template, listing_copy)
+    # 重建 SKU 时刷新模板级清零颜色快照，副本编辑器的提示不会过期。
+    listing_copy["zero_stock_colors"] = list(template.get("zero_stock_colors") or [])
     for sku in skus:
         sku["updated_at"] = now
     prices = _generate_listing_prices(template, listing_copy, skus, base_price_tiers=base.get("price_tiers") or [])
@@ -9849,6 +9897,9 @@ def _normalize_store_template_payload(payload: dict[str, Any], *, now: str) -> d
         "default_site_discount_percent": _float_or_empty(payload.get("default_site_discount_percent") if "default_site_discount_percent" in payload else 40),
         "price_tiers": _normalize_cnsc_price_tiers(payload.get("price_tiers")),
         "warehouse_stock_defaults": _normalize_cnsc_warehouse_stocks(payload.get("warehouse_stock_defaults")),
+        # 模板级库存清零规则：生成 SKU 时这些颜色的行库存写 0（CNSC 写三仓，
+        # 3PF/本土写单列库存）。只作用于此后新建的副本，不回写存量副本。
+        "zero_stock_colors": _normalize_zero_stock_colors(payload.get("zero_stock_colors")),
         "cnsc_import_sku_rows": deepcopy(payload.get("cnsc_import_sku_rows") or []),
         "missing_configuration": list(payload.get("missing_configuration") or []),
         "main_image_watermark": _normalize_watermark_reference(payload.get("main_image_watermark")),
@@ -10273,6 +10324,8 @@ def _build_store_listing_copy(
         # 模板的尺码 chip 顺序：本土副本尺码轴按它排（模板已删时执行器退回这份）。
         "sizes": deepcopy(template.get("sizes") or []),
         "cnsc_binding_mode": cnsc_binding_mode if is_pure_cnsc(template.get("listing_mode")) else "",
+        # 模板级清零颜色快照：生成 SKU 时已落到行上，副本编辑器只做提示。
+        "zero_stock_colors": list(template.get("zero_stock_colors") or []),
         "warehouse_stock_defaults": deepcopy(
             template.get("warehouse_stock_defaults")
             or (
@@ -10418,6 +10471,7 @@ def _generate_listing_skus(base: dict[str, Any], template: dict[str, Any], listi
     # 商品勾选/识别尺码；跨境仍以商品勾选/识别尺码优先。见 _listing_sizes。
     # 跨境与本土一致：SKU 均为 颜色×尺码；价格仍按颜色档（同色不同码同价）。
     sizes = _listing_sizes(base, template)
+    zero_stock_keys = _zero_stock_color_keys(template.get("zero_stock_colors"))
     rows = []
     now = utc_now()
     target_sites = [
@@ -10436,7 +10490,11 @@ def _generate_listing_skus(base: dict[str, Any], template: dict[str, Any], listi
             sku_code = _format_listing_sku(template, base, color, size)
             tier_source = listing_copy.get("price_tiers") if pure_cnsc else template.get("price_tiers")
             tier = None if three_pf else next((item for item in (tier_source or []) if _tier_matches(item, color, size)), None)
+            color_zeroed = _color_matches_zero_stock(color, zero_stock_keys)
             warehouse_stocks = _normalize_cnsc_warehouse_stocks(template.get("warehouse_stock_defaults"))
+            if color_zeroed:
+                # 模板要求清零的颜色：三仓都写 0（0 是马帮合法值，不能留空）。
+                warehouse_stocks = {"TH": 0, "CN_GZ": 0, "PH": 0}
             if three_pf:
                 # 3PF：每行价格取模板价（原价/折扣价，含分尺码覆盖），站点价直接由
                 # 模板价推导（每站原价=模板原价、售价=模板折扣价）；全球价用模板单设值。
@@ -10497,7 +10555,7 @@ def _generate_listing_skus(base: dict[str, Any], template: dict[str, Any], listi
                 "size": size,
                 "variant_name": color if size == "default" else f"{color}/{size}",
                 "variant_image": _variant_image_for_color(base, color),
-                "stock": _int_or_empty(template.get("stock")),
+                "stock": 0 if color_zeroed else _int_or_empty(template.get("stock")),
                 "price_tier_id": tier.get("id") if tier else "",
                 "global_price_cny": global_price_cny,
                 "site_price_matrix": site_price_matrix,
@@ -10639,9 +10697,14 @@ def _default_sku_rows(
         if str(entry.get("site_code") or "").strip()
     }
     default_off = float(listing_copy.get("default_site_discount_percent") or 40)
+    color_zeroed = _color_matches_zero_stock(
+        color, _zero_stock_color_keys(template.get("zero_stock_colors"))
+    )
     warehouse_stocks = (
         _normalize_cnsc_warehouse_stocks(template.get("warehouse_stock_defaults")) if cnsc_page else {}
     )
+    if color_zeroed:
+        warehouse_stocks = {"TH": 0, "CN_GZ": 0, "PH": 0}
     rows: list[dict[str, Any]] = []
     for size in sizes:
         override = _default_sku_size_price(default_sku, size) if cnsc_page else None
@@ -10680,7 +10743,7 @@ def _default_sku_rows(
             "size": size,
             "variant_name": color if size == "default" else f"{color}/{size}",
             "variant_image": image_name,
-            "stock": _int_or_empty(template.get("stock")),
+            "stock": 0 if color_zeroed else _int_or_empty(template.get("stock")),
             "price_tier_id": "",
             "global_price_cny": global_price_cny,
             "site_price_matrix": site_price_matrix,

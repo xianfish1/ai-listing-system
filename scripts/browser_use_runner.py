@@ -1116,7 +1116,12 @@ def run_sku_grid_safe_fill():
     const sku = skus[index] || {{}};
     const price = priceBySku.get(sku.sku_code) || prices[index] || {{}};
     setFirstExisting(row, ["sku", "sellerSku", "variationSku"], sku.sku_code || row.sku || "");
-    setFirstExisting(row, ["stock", "quantity", "availableStock"], transaction.stock);
+    // 行库存优先（模板「库存清零颜色」会写单行 0）；行值为空才回退副本统一库存。
+    const rawRowStock = sku.stock;
+    const rowStock = (rawRowStock === undefined || rawRowStock === null || String(rawRowStock).trim() === "")
+      ? Number.NaN
+      : Number(rawRowStock);
+    setFirstExisting(row, ["stock", "quantity", "availableStock"], Number.isFinite(rowStock) && rowStock >= 0 ? rowStock : transaction.stock);
     setFirstExisting(row, ["price", "sitePrice", "originalPrice"], price.normal_price || row.price || "");
     setFirstExisting(row, ["discountPrice", "salePrice", "promotionPrice"], price.sale_price || row.discountPrice || "");
     setFirstExisting(row, ["weight"], transaction.weight_kg);

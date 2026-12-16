@@ -10389,6 +10389,8 @@ async function createStoreTemplate() {
       default_site_discount_percent: cnscPage ? ($("store-template-default-site-discount-percent")?.value || 40) : null,
       price_tiers: threePf ? [] : priceTiers,
       global_price_cny: threePf ? ($("store-template-global-price")?.value.trim() || "") : "",
+      // 模板级库存清零规则（颜色数组）：这些颜色所有尺码库存写 0。
+      zero_stock_colors: storeTemplateZeroStockColors(),
       warehouse_stock_defaults: cnscPage ? {
         TH: $("store-template-warehouse-th")?.value || 0,
         CN_GZ: $("store-template-warehouse-cn-gz")?.value || 0,
@@ -10473,6 +10475,42 @@ function applyCrossBorderUi() {
   renderStoreTemplates();
   renderStoreListingCopies();
   renderCopyTemplatePicker();
+}
+
+// ===== 店铺模板「库存清零颜色」（模板级库存规则）=====
+// 输入框存逗号串，保存时后端归一化成颜色数组；生成 SKU 时命中颜色的库存写 0
+// （CNSC 写三仓，3PF/本土写单列库存）。只影响保存后新建的副本。
+function storeTemplateZeroStockColors() {
+  const raw = $("store-template-zero-stock-colors")?.value || "";
+  return raw.split(/[,，、;；]/).map((item) => item.trim()).filter(Boolean);
+}
+
+function storeTemplateZeroStockColorKey(color) {
+  // 与后端 _color_match_key 同口径：忽略空格与大小写（Light Purple = LightPurple）。
+  return String(color || "").replace(/\s+/g, "").toLowerCase();
+}
+
+function renderStoreTemplateZeroStockColors() {
+  const target = $("store-template-zero-stock-quick");
+  if (!target) return;
+  const selected = new Set(storeTemplateZeroStockColors().map(storeTemplateZeroStockColorKey));
+  target.innerHTML = BASE_QUICK_COLORS.map(({ name, swatch }) => {
+    const on = selected.has(storeTemplateZeroStockColorKey(name));
+    return `<button type="button" class="color-quick-chip${on ? " is-zeroing" : ""}" data-zero-stock-color="${escapeHtml(name)}" aria-pressed="${on}" title="${on ? `取消 ${escapeHtml(name)} 库存清零` : `把 ${escapeHtml(name)} 的库存清零`}"><span class="color-quick-dot" style="background:${swatch}"></span><span class="color-quick-name">${escapeHtml(name)}</span>${on ? '<span class="color-quick-check" aria-hidden="true">✓</span>' : ""}</button>`;
+  }).join("");
+}
+
+function toggleStoreTemplateZeroStockColor(color) {
+  const input = $("store-template-zero-stock-colors");
+  if (!input) return;
+  const key = storeTemplateZeroStockColorKey(color);
+  const current = storeTemplateZeroStockColors();
+  const exists = current.some((item) => storeTemplateZeroStockColorKey(item) === key);
+  input.value = (exists
+    ? current.filter((item) => storeTemplateZeroStockColorKey(item) !== key)
+    : [...current, color]
+  ).join(",");
+  renderStoreTemplateZeroStockColors();
 }
 
 function updateCnscTemplateVisibility() {
@@ -10850,6 +10888,11 @@ async function openStoreTemplateEditor(templateId) {
   $("store-template-warehouse-th").value = template.warehouse_stock_defaults?.TH ?? "";
   $("store-template-warehouse-cn-gz").value = template.warehouse_stock_defaults?.CN_GZ ?? "";
   $("store-template-warehouse-ph").value = template.warehouse_stock_defaults?.PH ?? "";
+  if ($("store-template-zero-stock-colors")) {
+    const zeroColors = Array.isArray(template.zero_stock_colors) ? template.zero_stock_colors : [];
+    $("store-template-zero-stock-colors").value = zeroColors.join(",");
+    renderStoreTemplateZeroStockColors();
+  }
   renderCnscTargetStoreConfigs();
   updateCnscTemplateVisibility();
   $("store-template-stock").value = template.stock ?? "";
@@ -10945,8 +10988,10 @@ async function openNewStoreTemplateEditor() {
     "store-template-normal-price", "store-template-sale-price", "store-template-stock",
     "store-template-weight-kg", "store-template-package-length-cm", "store-template-package-width-cm",
     "store-template-package-height-cm", "store-template-description", "store-template-default-video-id",
+    "store-template-zero-stock-colors",
   ];
   for (const id of resetInputs) { const el = $(id); if (el) el.value = ""; }
+  renderStoreTemplateZeroStockColors();
   const name = $("store-template-name"); if (name) name.value = "Mens Tee";
   $("store-template-listing-mode").value = "site";
   renderStoreTemplateSiteOptions("");
@@ -12207,6 +12252,15 @@ function renderListingCopySkuTable(copy) {
     const price = sku.price || {};
     return `<tr><td title="${escapeHtml(sku.sku_code || "")}">${escapeHtml(sku.sku_code || "-")}</td><td>${escapeHtml(sku.color_cn || sku.color_code || "-")}</td><td>${escapeHtml(sku.size || "-")}</td><td><input data-listing-copy-sku-stock="${escapeHtml(sku.id)}" type="number" min="0" step="1" value="${escapeHtml(sku.stock ?? "")}" /></td><td><input data-listing-copy-normal-price="${escapeHtml(price.id || "")}" data-sku-id="${escapeHtml(sku.id)}" type="number" min="0" step="0.01" value="${escapeHtml(price.normal_price ?? "")}" /></td><td><input data-listing-copy-sale-price="${escapeHtml(price.id || "")}" data-sku-id="${escapeHtml(sku.id)}" type="number" min="0" step="0.01" value="${escapeHtml(price.sale_price ?? "")}" /></td></tr>`;
   }).join("") || `<tr><td colspan="${threePf ? 7 : (cnsc ? 9 : 6)}" class="muted">暂无 SKU 明细</td></tr>`;
+  // 模板级清零规则是快照：副本里仍可逐行改，所以只做提示不回写。
+  const zeroStockHint = $("listing-copy-zero-stock-hint");
+  if (zeroStockHint) {
+    const zeroColors = Array.isArray(copy.zero_stock_colors) ? copy.zero_stock_colors : [];
+    zeroStockHint.hidden = !zeroColors.length;
+    zeroStockHint.textContent = zeroColors.length
+      ? `模板规则：${zeroColors.join("、")} 的库存已清零（本副本仍可逐行修改）`
+      : "";
+  }
 }
 
 function isCNSCListingCopy(copy) {
@@ -14424,6 +14478,11 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.id === "add-base-color-btn") addBaseColor();
+  const zeroStockColorChip = target.closest("[data-zero-stock-color]");
+  if (zeroStockColorChip instanceof HTMLElement) {
+    toggleStoreTemplateZeroStockColor(zeroStockColorChip.dataset.zeroStockColor || "");
+    return;
+  }
   const quickColorChip = target.closest("[data-quick-color]");
   if (quickColorChip) addBaseColorWithName(quickColorChip.dataset.quickColor || "");
   if (target.closest("[data-quick-color-select-all]")) addBaseColorsWithNames(BASE_QUICK_COLORS.map((entry) => entry.name));
@@ -15144,6 +15203,10 @@ document.addEventListener("input", (event) => {
   if (target instanceof HTMLInputElement && target.dataset.listingCopyNormalPrice) {
     const sale = document.querySelector(`[data-listing-copy-sale-price="${CSS.escape(target.dataset.listingCopyNormalPrice)}"]`);
     if (sale instanceof HTMLInputElement) sale.value = calculateFortyPercentDiscount(target.value);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.id === "store-template-zero-stock-colors") {
+    renderStoreTemplateZeroStockColors();
     return;
   }
   if (target instanceof HTMLInputElement && target.id === "store-template-default-site-discount-percent") {

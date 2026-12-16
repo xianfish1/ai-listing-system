@@ -8186,3 +8186,26 @@ button.mini {
 .promotion-chip.is-expired {
   font-weight: 600;
 }
+
+
+/* ---- 店铺模板「库存清零颜色」快捷色块（点一下加入/移出，选中即清零） ---- */
+.zero-stock-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.zero-stock-quick[hidden] { display: none; }
+
+.zero-stock-quick .color-quick-chip.is-zeroing {
+  border-color: var(--red);
+  border-style: solid;
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+  opacity: 1;
+  cursor: pointer;
+}
+
+.zero-stock-quick .color-quick-chip.is-zeroing .color-quick-check { color: var(--red); }

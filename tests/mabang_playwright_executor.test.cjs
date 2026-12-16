@@ -3899,3 +3899,25 @@ test('描述图片宽度兜底：skipped 要说清原因，真有修复也要留
   );
   assert.match(normalize, /"fixed",/, 'allowed_statuses 要放过 fixed');
 });
+
+
+test('3PF single-column stock prefers the row value and falls back to copy stock', () => {
+  // 模板「库存清零颜色」把单行写成 0：0 必须原样落到页面上，不能被副本统一库存顶掉。
+  const grid = {
+    transaction_information: { stock: 300 },
+    warehouse_stock_defaults: { TH: 300, CN_GZ: 0, PH: 0 },
+    skus: [
+      { sku_code: 'A||M', stock: 0, warehouse_stocks: { TH: 0, CN_GZ: 0, PH: 0 } },
+      { sku_code: 'B||M', stock: 500 },
+      { sku_code: 'C||M', stock: '' },
+      { sku_code: 'D||M' },
+    ],
+  };
+  assert.equal(executor.resolveCNSCSkuStock(grid.skus[0], grid), 0);
+  assert.equal(executor.resolveCNSCSkuStock(grid.skus[1], grid), 500);
+  // 空串 = 没设置：先回退副本统一库存，再回退三仓之和。
+  assert.equal(executor.resolveCNSCSkuStock(grid.skus[2], grid), 300);
+  assert.equal(executor.resolveCNSCSkuStock(grid.skus[3], grid), 300);
+  const noCopy = { warehouse_stock_defaults: { TH: 300, CN_GZ: 20, PH: 0 }, skus: [] };
+  assert.equal(executor.resolveCNSCSkuStock({ sku_code: 'E||M' }, noCopy), 320);
+});

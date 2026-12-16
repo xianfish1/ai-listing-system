@@ -1125,3 +1125,30 @@ def test_copy_picker_explains_why_a_template_is_disabled():
     script = APP.read_text(encoding="utf-8")
     assert 'const blockTitle = missing.length ? `缺 ${missing.join("、")}：先到店铺模板里补上再复制` : "";' in script
     assert 'title="${escapeHtml(blockTitle)}"' in script
+
+
+
+def test_store_template_zero_stock_colors_field_and_quick_chips():
+    html = INDEX.read_text(encoding="utf-8")
+    script = APP.read_text(encoding="utf-8")
+    styles = STYLES.read_text(encoding="utf-8")
+
+    # 店铺模板「交易信息」区新增模板级库存清零颜色配置（三种刊登模式都显示）。
+    assert 'id="store-template-zero-stock-colors"' in html
+    assert 'id="store-template-zero-stock-quick"' in html
+    assert "库存清零颜色" in html
+    # 保存 payload 把输入框拆成颜色数组；打开模板时写回逗号串。
+    assert "function storeTemplateZeroStockColors()" in script
+    assert "zero_stock_colors: storeTemplateZeroStockColors()," in script
+    assert "template.zero_stock_colors" in script
+    assert '"store-template-zero-stock-colors",' in script  # 新建模板重置表单
+    # 快捷色块复用 9 个常用色，点一下加入/移出清零清单。
+    assert "function renderStoreTemplateZeroStockColors()" in script
+    assert "function toggleStoreTemplateZeroStockColor(" in script
+    assert "data-zero-stock-color" in script
+    assert 'target.id === "store-template-zero-stock-colors"' in script
+    assert ".zero-stock-quick" in styles
+    assert ".color-quick-chip.is-zeroing" in styles
+    # 副本编辑器只提示模板清零规则（可逐行改，不回写）。
+    assert 'id="listing-copy-zero-stock-hint"' in html
+    assert "listing-copy-zero-stock-hint" in script
