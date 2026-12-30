@@ -78,6 +78,8 @@ from services.api.cnsc_price_matrix import parse_price_matrix
 
 MAX_JSON_BODY_BYTES = 1_048_576
 MAX_CATEGORY_CATALOG_BODY_BYTES = 10_485_760
+# 店铺模板导入 JSON 可携带固定产品图/尺码图/默认 SKU 图等 base64 上传，给足余量。
+MAX_STORE_TEMPLATE_IMPORT_BODY_BYTES = 64 * 1024 * 1024
 MAX_VIDEO_BODY_BYTES = 42_000_000
 # 图片上传走 base64 JSON（膨胀 4/3），商品图单张上限 10 MiB → 预留到 16 MiB。
 # 用默认的 1 MiB JSON 上限会让 1 MB 以上的图直接 413，浏览器只报 Failed to fetch。
@@ -3321,6 +3323,21 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json(snapshot)
             return
 
+        if path == "/api/store-templates/export":
+            account_id = (query.get("account_id") or [""])[0].strip()
+            payload = storage.export_store_templates(account_id=account_id)
+            raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            filename = f"ai-listing-store-templates-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.json"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(raw)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if path == "/api/store-templates":
             # 模板按马帮账号隔离：传 account_id 只看该账号的模板。
             self._json({"items": storage.list_store_templates(account_id=(query.get("account_id") or [""])[0])})
@@ -4149,7 +4166,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json(result, status=202)
             return
         body_limit = (
-            MAX_KEYWORD_IMPORT_BODY_BYTES
+            MAX_STORE_TEMPLATE_IMPORT_BODY_BYTES
+            if path == "/api/store-templates/import"
+            else MAX_KEYWORD_IMPORT_BODY_BYTES
             if path == "/api/keyword-import/preview"
             else
             MAX_VIDEO_BODY_BYTES
@@ -4266,6 +4285,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
             product = _enrich_with_vision_listing(product, payload)
             self._json(product, status=201)
+            return
+
+        if path == "/api/store-templates/import":
+            try:
+                result = storage.import_store_templates(payload)
+            except ValueError as exc:
+                raise ApiRequestError(str(exc), 422) from exc
+            self._json(result, status=201 if result.get("created_count") else 200)
             return
 
         if path == "/api/store-templates":

@@ -75,7 +75,7 @@ from services.api.store_promotions import replace_promotion_catalog
 from services.api.store_watermarks import list_watermarks
 from services.api.store_size_chart_templates import list_size_chart_templates
 from services.api.promotion_resolution import promotion_state
-from services.api.size_chart_uploads import resolve_image_upload, resolve_size_chart
+from services.api.size_chart_uploads import resolve_image_upload, resolve_size_chart, store_image_upload
 from services.api.video_assets import validate_video
 
 
@@ -2509,6 +2509,525 @@ def list_store_templates(account_id: str = "") -> list[dict[str, Any]]:
         # 活动过期/未解析要能在模板卡片上直接看到（原来只在副本就绪度里报）。
         template["promotion_status"] = _promotion_status_for(data, template, now=now)
     return sorted(templates, key=lambda item: (item.get("store_name") or "", item.get("template_name") or "", item.get("created_at") or ""))
+
+
+_STORE_TEMPLATE_EXPORT_OMIT_FIELDS = frozenset({
+    "id",
+    "account_id",
+    "version",
+    "current_version_id",
+    "created_at",
+    "updated_at",
+    "status",
+    "missing_configuration",
+    "promotion_status",
+})
+
+
+def _export_upload_blob(asset_id: Any, kind: str, *, file_name: str = "") -> dict[str, Any] | None:
+    normalized_id = str(asset_id or "").strip()
+    if not normalized_id:
+        return None
+    resolved = resolve_image_upload(normalized_id, storage_dir=settings.STORAGE_DIR, kind=kind)
+    if not resolved:
+        return None
+    path, content_type = resolved
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    return {
+        "asset_id": normalized_id,
+        "file_name": str(file_name or path.name),
+        "content_type": content_type,
+        "content_base64": base64.b64encode(raw).decode("ascii"),
+    }
+
+
+def export_store_templates(account_id: str = "") -> dict[str, Any]:
+    """导出店铺模板配置为可迁移 JSON（含模板里的本地上传图片 base64）。"""
+
+    wanted_account = str(account_id or "").strip()
+    templates = list_store_templates(account_id=wanted_account)
+    entries: list[dict[str, Any]] = []
+    for template in templates:
+        exported = {
+            key: deepcopy(value)
+            for key, value in template.items()
+            if key not in _STORE_TEMPLATE_EXPORT_OMIT_FIELDS
+        }
+        uploads: dict[str, Any] = {
+            "fixed_product_images": [],
+            "size_chart": None,
+            "default_sku": None,
+        }
+        for image in template.get("fixed_product_images") or []:
+            if not isinstance(image, dict):
+                continue
+            blob = _export_upload_blob(
+                image.get("asset_id"),
+                "template_product_image",
+                file_name=str(image.get("file_name") or ""),
+            )
+            if blob:
+                uploads["fixed_product_images"].append(blob)
+        size_chart_path = str(template.get("default_size_chart_path") or "").strip()
+        uploads["size_chart"] = _export_upload_blob(
+            template.get("size_chart_asset_id"),
+            "size_chart",
+            file_name=Path(size_chart_path).name if size_chart_path else "size-chart.png",
+        )
+        default_sku = template.get("default_sku") if isinstance(template.get("default_sku"), dict) else {}
+        uploads["default_sku"] = _export_upload_blob(
+            default_sku.get("image_asset_id"),
+            "default_sku",
+            file_name=str(default_sku.get("image_file_name") or "default-sku.png"),
+        )
+        entries.append(
+            {
+                "source_template_id": str(template.get("id") or ""),
+                "template": exported,
+                "uploads": uploads,
+            }
+        )
+    return {
+        "format": "ai-listing-store-templates",
+        "format_version": 1,
+        "exported_at": utc_now(),
+        "account_id": wanted_account,
+        "template_count": len(entries),
+        "templates": entries,
+    }
+
+
+def _rehydrate_import_upload(
+    blob: Any, *, kind: str, fallback_name: str
+) -> tuple[dict[str, Any], Path] | None:
+    if not isinstance(blob, dict):
+        return None
+    content_base64 = str(blob.get("content_base64") or "").strip()
+    if not content_base64:
+        return None
+    payload = {
+        "file_name": str(blob.get("file_name") or fallback_name or "import-image"),
+        "content_type": str(blob.get("content_type") or ""),
+        "content_base64": content_base64,
+    }
+    return store_image_upload(payload, storage_dir=settings.STORAGE_DIR, kind=kind)
+
+
+def _apply_imported_template_uploads(
+    template: dict[str, Any], uploads: Any
+) -> tuple[dict[str, Any], list[Path]]:
+    """把导出文件里携带的上传图片写回本机存储，并改写模板里的 asset 引用。"""
+
+    uploads = uploads if isinstance(uploads, dict) else {}
+    written: list[Path] = []
+    try:
+        fixed_entries = template.get("fixed_product_images")
+        raw_fixed_uploads = uploads.get("fixed_product_images")
+        fixed_uploads = {
+            str(item.get("asset_id") or "").strip(): item
+            for item in (raw_fixed_uploads if isinstance(raw_fixed_uploads, list) else [])
+            if isinstance(item, dict) and str(item.get("asset_id") or "").strip()
+        }
+        new_fixed: list[dict[str, Any]] = []
+        for entry in fixed_entries if isinstance(fixed_entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            old_id = str(entry.get("asset_id") or "").strip()
+            blob = fixed_uploads.get(old_id)
+            if isinstance(blob, dict):
+                rehydrated = _rehydrate_import_upload(
+                    blob,
+                    kind="template_product_image",
+                    fallback_name=str(entry.get("file_name") or "fixed-product-image.png"),
+                )
+                if rehydrated:
+                    info, path = rehydrated
+                    written.append(path)
+                    new_fixed.append(
+                        {
+                            "asset_id": info["id"],
+                            "file_name": str(
+                                entry.get("file_name")
+                                or blob.get("file_name")
+                                or info.get("file_name")
+                                or ""
+                            ),
+                            "preview_url": info.get("preview_url") or "",
+                            "file_path": str(path),
+                        }
+                    )
+                    continue
+            if old_id and resolve_image_upload(
+                old_id, storage_dir=settings.STORAGE_DIR, kind="template_product_image"
+            ):
+                new_fixed.append(entry)
+        if "fixed_product_images" in template:
+            template["fixed_product_images"] = new_fixed
+
+        chart_id = str(template.get("size_chart_asset_id") or "").strip()
+        chart_blob = uploads.get("size_chart")
+        chart_rehydrated = (
+            _rehydrate_import_upload(
+                chart_blob,
+                kind="size_chart",
+                fallback_name=Path(str(template.get("default_size_chart_path") or "")).name
+                or "size-chart.png",
+            )
+            if isinstance(chart_blob, dict)
+            else None
+        )
+        if chart_rehydrated:
+            info, path = chart_rehydrated
+            written.append(path)
+            template["size_chart_asset_id"] = info["id"]
+            template["size_chart_preview_url"] = info.get("preview_url") or ""
+            template["default_size_chart_path"] = str(path)
+        elif not (
+            chart_id
+            and resolve_image_upload(chart_id, storage_dir=settings.STORAGE_DIR, kind="size_chart")
+        ):
+            template["size_chart_asset_id"] = ""
+            template["size_chart_preview_url"] = ""
+            raw_path = str(template.get("default_size_chart_path") or "").strip()
+            if raw_path:
+                candidate = Path(raw_path)
+                if not candidate.is_absolute():
+                    candidate = settings.PROJECT_ROOT / candidate
+                if not candidate.is_file():
+                    template["default_size_chart_path"] = ""
+
+        default_sku = template.get("default_sku")
+        if isinstance(default_sku, dict) and default_sku:
+            sku_blob = uploads.get("default_sku")
+            sku_rehydrated = (
+                _rehydrate_import_upload(
+                    sku_blob,
+                    kind="default_sku",
+                    fallback_name=str(default_sku.get("image_file_name") or "default-sku.png"),
+                )
+                if isinstance(sku_blob, dict)
+                else None
+            )
+            if sku_rehydrated:
+                info, path = sku_rehydrated
+                written.append(path)
+                default_sku["image_asset_id"] = info["id"]
+                default_sku["image_preview_url"] = info.get("preview_url") or ""
+                default_sku["image_path"] = str(path)
+                if not str(default_sku.get("image_file_name") or "").strip():
+                    default_sku["image_file_name"] = str(
+                        sku_blob.get("file_name") or info.get("file_name") or ""
+                    )
+            else:
+                sku_asset_id = str(default_sku.get("image_asset_id") or "").strip()
+                if not (
+                    sku_asset_id
+                    and resolve_image_upload(
+                        sku_asset_id, storage_dir=settings.STORAGE_DIR, kind="default_sku"
+                    )
+                ):
+                    image_path = str(default_sku.get("image_path") or "").strip()
+                    if not image_path or not Path(image_path).is_file():
+                        default_sku["image_asset_id"] = ""
+                        default_sku["image_preview_url"] = ""
+                        default_sku["image_path"] = ""
+            template["default_sku"] = default_sku
+    except Exception:
+        for path in written:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return template, written
+
+
+def _import_category_profile_binding(data: dict[str, Any], template: dict[str, Any]) -> None:
+    profile_id = str(template.get("category_profile_id") or "").strip()
+    version_id = str(template.get("category_profile_version_id") or "").strip()
+    profiles = data.get("category_profiles") or []
+    versions = data.get("category_profile_versions") or []
+    by_version_id = {
+        str(item.get("id") or ""): item
+        for item in versions
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    }
+
+    def profile_is_valid(pid: str, vid: str) -> bool:
+        if not pid or not vid:
+            return False
+        profile = next(
+            (item for item in profiles if isinstance(item, dict) and str(item.get("id") or "") == pid),
+            None,
+        )
+        version = by_version_id.get(vid)
+        if not profile or not version:
+            return False
+        if str(version.get("profile_id") or "") != pid:
+            return False
+        active_version_id = profile.get("active_version_id") or profile.get("published_version_id")
+        return active_version_id == vid and str(version.get("status") or "") in {"active", "published"}
+
+    if profile_is_valid(profile_id, version_id):
+        return
+    category_id = str(template.get("mabang_category_id") or "").strip()
+    platform = str(template.get("platform") or "shopee").strip().lower()
+    country = str(template.get("country") or "").strip().upper()
+    expected_scope = category_profile_country(template.get("listing_mode"), country)
+    matched: tuple[str, str] | None = None
+    if category_id:
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
+            profile_category_id = str(
+                profile.get("marketplace_category_id") or profile.get("mabang_category_id") or ""
+            ).strip()
+            if profile_category_id != category_id:
+                continue
+            if str(profile.get("platform") or "").strip().lower() != platform:
+                continue
+            profile_country = str(profile.get("country") or "").strip().upper()
+            if profile_country not in {code for code in (expected_scope, country) if code}:
+                continue
+            active_version_id = str(
+                profile.get("active_version_id") or profile.get("published_version_id") or ""
+            ).strip()
+            candidate_id = str(profile.get("id") or "").strip()
+            if profile_is_valid(candidate_id, active_version_id):
+                matched = (candidate_id, active_version_id)
+                break
+    if matched:
+        template["category_profile_id"], template["category_profile_version_id"] = matched
+    else:
+        template["category_profile_id"] = ""
+        template["category_profile_version_id"] = ""
+
+
+def _refs_are_importable(data: dict[str, Any], template: dict[str, Any], target_account: str) -> str:
+    _import_category_profile_binding(data, template)
+    description_version_id = str(template.get("description_profile_version_id") or "").strip()
+    if description_version_id and not any(
+        isinstance(item, dict) and str(item.get("id") or "") == description_version_id
+        for item in data.get("description_generation_profile_versions") or []
+    ):
+        template["description_profile_version_id"] = ""
+    accounts = {
+        str(item.get("id") or "").strip()
+        for item in data.get("mabang_accounts") or []
+        if isinstance(item, dict) and str(item.get("id") or "").strip()
+    }
+    wanted_target = str(target_account or "").strip()
+    target = wanted_target if wanted_target in accounts else ""
+    store_id = str(template.get("mabang_store_id") or "").strip()
+    platform = str(template.get("platform") or "shopee").strip().lower()
+    owners: list[str] = []
+    for option in data.get("mabang_store_options") or []:
+        if not isinstance(option, dict):
+            continue
+        if str(option.get("mabang_store_id") or "").strip() != store_id:
+            continue
+        if str(option.get("platform") or "").strip().lower() != platform:
+            continue
+        account_id = str(option.get("account_id") or "").strip()
+        if account_id and account_id not in owners:
+            owners.append(account_id)
+    source_account = str(template.get("account_id") or "").strip()
+    if owners:
+        if target and target in owners:
+            resolved_account = target
+        elif len(owners) == 1:
+            resolved_account = owners[0]
+        else:
+            resolved_account = target or owners[0]
+    elif target:
+        resolved_account = target
+    elif source_account and source_account in accounts:
+        resolved_account = source_account
+    else:
+        resolved_account = _default_mabang_account_id(data) if accounts else wanted_target
+    template["account_id"] = resolved_account
+    return resolved_account
+
+
+def _unique_import_template_name(
+    template: dict[str, Any], existing_keys: set[tuple[str, str, str, str]]
+) -> str:
+    base = str(template.get("template_name") or "").strip() or "导入模板"
+    platform = str(template.get("platform") or "shopee").strip().lower()
+    country = str(template.get("country") or "").strip().upper()
+    store_id = str(template.get("mabang_store_id") or "").strip()
+
+    def reserve(name: str) -> str | None:
+        key = (platform, country, store_id, name.casefold())
+        if key in existing_keys:
+            return None
+        existing_keys.add(key)
+        return name
+
+    direct = reserve(base)
+    if direct is not None:
+        return direct
+    index = 1
+    while True:
+        suffix = "（导入）" if index == 1 else f"（导入 {index}）"
+        candidate = reserve(f"{base}{suffix}")
+        if candidate is not None:
+            return candidate
+        index += 1
+
+
+def _ensure_import_store_option(
+    template: dict[str, Any], account_id: str, now: str
+) -> tuple[bool, str]:
+    """导入模板绑定的店铺在目标机没有站点登记时补一条；返回 (是否新建, option id)。"""
+
+    store_id = str(template.get("mabang_store_id") or "").strip()
+    platform = str(template.get("platform") or "shopee").strip().lower()
+    country = str(template.get("country") or "").strip().upper()
+    if not store_id or not platform or not re.fullmatch(r"[A-Z]{2}", country):
+        return False, ""
+    with _LOCK:
+        data = load_store()
+        options = data.get("mabang_store_options") or []
+        existing = any(
+            isinstance(item, dict)
+            and str(item.get("mabang_store_id") or "").strip() == store_id
+            and str(item.get("platform") or "").strip().lower() == platform
+            and str(item.get("country") or "").strip().upper() == country
+            for item in options
+        )
+    if existing:
+        return False, ""
+    saved = upsert_mabang_store_options(
+        [
+            {
+                "platform": platform,
+                "country": country,
+                "currency": currency_for_country(country),
+                "store_name": str(template.get("store_name") or store_id).strip(),
+                "mabang_store_id": store_id,
+                "account_id": str(account_id or "").strip(),
+                "source": "store_template_import",
+                "status": "active",
+            }
+        ],
+        account_id=account_id or None,
+    )
+    items = saved.get("items") or []
+    option_id = str(items[0].get("id") or "") if items else ""
+    return bool(option_id), option_id
+
+
+def import_store_templates(payload: Any, *, account_id: str = "") -> dict[str, Any]:
+    """导入由 export_store_templates 导出的店铺模板 JSON。
+
+    非破坏性：每次都创建新模板 id；同一店铺/站点已有同名模板时自动加「（导入）」
+    后缀，不覆盖现有模板。类目/描述方案引用在目标机不存在时自动解绑/重匹配，
+    本地上传的固定产品图/尺码图/默认 SKU 图随 JSON 一起恢复。
+    """
+
+    wrapper = payload if isinstance(payload, dict) else {}
+    exported = wrapper.get("data") if isinstance(wrapper.get("data"), dict) else payload
+    target_account = str(account_id or wrapper.get("account_id") or "").strip()
+    if isinstance(exported, list):
+        entries = exported
+    elif isinstance(exported, dict):
+        exported_format = str(exported.get("format") or "").strip()
+        if exported_format and exported_format != "ai-listing-store-templates":
+            raise ValueError("导入文件格式不正确：不是店铺模板导出文件")
+        entries = exported.get("templates")
+    else:
+        entries = None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("导入文件里没有店铺模板")
+    if len(entries) > 500:
+        raise ValueError("一次最多导入 500 个店铺模板")
+
+    with _LOCK:
+        snapshot = load_store()
+    existing_keys: set[tuple[str, str, str, str]] = set()
+    for item in snapshot.get("store_templates") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "active").strip().lower() == "archived":
+            continue
+        existing_keys.add(
+            (
+                str(item.get("platform") or "shopee").strip().lower(),
+                str(item.get("country") or "").strip().upper(),
+                str(item.get("mabang_store_id") or "").strip(),
+                str(item.get("template_name") or "").strip().casefold(),
+            )
+        )
+
+    created: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for raw_entry in entries:
+        source_template_id = ""
+        raw_template: Any = None
+        uploads: Any = {}
+        if isinstance(raw_entry, dict) and isinstance(raw_entry.get("template"), dict):
+            source_template_id = str(raw_entry.get("source_template_id") or "").strip()
+            raw_template = deepcopy(raw_entry.get("template"))
+            uploads = deepcopy(raw_entry.get("uploads") or {})
+        elif isinstance(raw_entry, dict):
+            raw_template = deepcopy(raw_entry)
+        label_name = str((raw_template or {}).get("template_name") or "").strip() if isinstance(raw_template, dict) else ""
+        if not isinstance(raw_template, dict):
+            errors.append(
+                {"source_template_id": source_template_id, "template_name": "", "error": "模板数据格式无效"}
+            )
+            continue
+        try:
+            for stale_key in ("id", "version", "current_version_id", "created_at", "updated_at"):
+                raw_template.pop(stale_key, None)
+            raw_template["status"] = "active"
+            account = _refs_are_importable(snapshot, raw_template, target_account)
+            raw_template["account_id"] = account
+            raw_template = _apply_imported_template_uploads(raw_template, uploads)[0]
+            raw_template["template_name"] = _unique_import_template_name(raw_template, existing_keys)
+            created_option, option_id = _ensure_import_store_option(raw_template, account, utc_now())
+            try:
+                template = create_store_template(raw_template)
+            except Exception:
+                if created_option and option_id:
+                    try:
+                        delete_mabang_store_option(option_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
+            created.append(
+                {
+                    "id": template.get("id") or "",
+                    "source_template_id": source_template_id,
+                    "store_name": template.get("store_name") or "",
+                    "template_name": template.get("template_name") or "",
+                    "country": template.get("country") or "",
+                    "listing_mode": template.get("listing_mode") or "",
+                    "status": template.get("status") or "",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 单个模板失败不阻断其它模板
+            errors.append(
+                {
+                    "source_template_id": source_template_id,
+                    "template_name": label_name,
+                    "error": str(exc) or "导入失败",
+                }
+            )
+    return {
+        "ok": not errors,
+        "created_count": len(created),
+        "created": created,
+        "error_count": len(errors),
+        "errors": errors,
+        "source_template_count": len(entries),
+    }
 
 
 def delete_store_template(template_id: str) -> dict[str, Any] | None:

@@ -3212,6 +3212,80 @@ async function refreshBaseProductsAfterImport(mainSkus = []) {
 }
 window.refreshBaseProductsAfterImport = refreshBaseProductsAfterImport;
 
+
+// ===== 店铺模板「导出店铺 / 导入店铺」=====
+function storeTemplateExportFileName(disposition) {
+  const match = /filename="?([^";]+)"?/i.exec(String(disposition || ""));
+  return match ? match[1] : "";
+}
+
+async function exportStoreTemplates() {
+  const result = $("store-template-list-result");
+  if (result) result.textContent = "正在导出店铺模板...";
+  try {
+    const accountId = currentStoreTemplateAccountId();
+    const url = `/api/store-templates/export${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ""}`;
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) {
+      let detail = "";
+      try { detail = (await response.json()).error || ""; } catch (_) {}
+      throw new Error(detail || `导出失败（HTTP ${response.status}）`);
+    }
+    const blob = await response.blob();
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const fileName = storeTemplateExportFileName(response.headers.get("Content-Disposition"))
+      || `ai-listing-store-templates-${stamp}.json`;
+    const link = document.createElement("a");
+    const objectUrl = URL.createObjectURL(blob);
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    const message = `已导出店铺模板文件：${fileName}`;
+    if (result) result.textContent = message;
+    showOperationFeedback(message, "success");
+  } catch (error) {
+    if (result) result.textContent = `导出失败：${error?.message || error}`;
+    throw error;
+  }
+}
+
+async function importStoreTemplatesFromFile(file) {
+  const result = $("store-template-list-result");
+  if (!file) return;
+  if (file.size > 50 * 1024 * 1024) throw new Error("导入文件不能超过 50 MB");
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch (_) {
+    throw new Error("导入文件不是有效的 JSON 文件");
+  }
+  const entries = Array.isArray(parsed)
+    ? parsed
+    : (Array.isArray(parsed?.templates) ? parsed.templates : []);
+  if (!entries.length) throw new Error("导入文件里没有店铺模板");
+  if (result) result.textContent = `正在导入 ${entries.length} 个店铺模板...`;
+  const data = await api("/api/store-templates/import", {
+    method: "POST",
+    body: JSON.stringify({ data: parsed, account_id: currentStoreTemplateAccountId() }),
+  });
+  const created = Number(data.created_count || 0);
+  const errors = Array.isArray(data.errors) ? data.errors : [];
+  const parts = [`已导入 ${created} 个店铺模板`];
+  if (errors.length) {
+    const detail = errors.slice(0, 3)
+      .map((item) => `${item.template_name || "模板"}（${item.error || "导入失败"}）`)
+      .join("；");
+    parts.push(`失败 ${errors.length} 个${detail ? `：${detail}` : ""}`);
+  }
+  const message = `${parts.join("，")}。`;
+  if (result) result.textContent = message;
+  showOperationFeedback(message, errors.length ? (created ? "warning" : "error") : "success");
+  await Promise.all([loadStoreTemplates(), loadMabangStoreOptions().catch(() => {})]);
+}
+
 async function loadStoreTemplates() {
   await ensureStoreTemplateAccountsLoaded();
   const accountId = currentStoreTemplateAccountId();
@@ -14580,6 +14654,14 @@ document.addEventListener("click", async (event) => {
     if (target.dataset.dashboardAction === "open_listing_copy") { showView("automation", "copies"); showAutomationPanel("copies"); }
     if (target.dataset.dashboardAction === "open_automation" || target.dataset.dashboardAction === "open_automation_job") { showView("automation", "jobs"); showAutomationPanel("jobs"); }
   }
+  if (target.id === "import-store-templates-btn") {
+    $("store-template-import-file")?.click();
+    return;
+  }
+  if (target.id === "export-store-templates-btn") {
+    await exportStoreTemplates().catch((error) => operationError(error, "导出店铺失败"));
+    return;
+  }
   if (target.id === "save-settings-btn") await saveRuntimeSettings().catch((error) => operationError(error, "设置保存失败"));
   if (target.id === "settings-network-apply-btn") await applyNetworkSettings().catch((error) => operationError(error, "网络设置应用失败"));
   if (target.id === "settings-network-refresh-btn") {
@@ -15518,6 +15600,12 @@ document.addEventListener("change", (event) => {
     state.cnscPricePreview = null;
     const preview = $("store-template-price-preview");
     if (preview) preview.textContent = "价格档位已变更，请重新解析站点价格表。";
+    return;
+  }
+  if (target.id === "store-template-import-file" && target.files?.[0]) {
+    const file = target.files[0];
+    target.value = "";
+    importStoreTemplatesFromFile(file).catch((error) => operationError(error, "导入店铺失败"));
     return;
   }
   if (target.id === "local-base-product-folder-upload" && target.files?.length) {
