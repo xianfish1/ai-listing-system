@@ -98,6 +98,8 @@ AUTOMATION_WARNING_FIELDS = frozenset({
     "promotion_expired",
     "promotion_unresolved",
     "promotion_unconfigured",
+    "title_translation_failed",
+    "append_color_missing_images",
 })
 
 
@@ -2501,6 +2503,9 @@ def list_store_templates(account_id: str = "") -> list[dict[str, Any]]:
     for template in templates:
         template["variation_rule"] = str(template.get("variation_rule") or "color_size").strip()
         template["sku_template"] = str(template.get("sku_template") or "{main_sku}_{color}||{size}").strip()
+        template["keep_colors"] = _normalize_template_color_list(template.get("keep_colors"))
+        template["append_colors"] = _normalize_template_color_list(template.get("append_colors"))
+        template["exclude_colors"] = _normalize_template_color_list(template.get("exclude_colors"))
         # 活动过期/未解析要能在模板卡片上直接看到（原来只在副本就绪度里报）。
         template["promotion_status"] = _promotion_status_for(data, template, now=now)
     return sorted(templates, key=lambda item: (item.get("store_name") or "", item.get("template_name") or "", item.get("created_at") or ""))
@@ -3456,6 +3461,10 @@ def _copy_store_template_payload(
         "variation_rule",
         "variation",
         "sku_template",
+        # 搬运设置（保留颜色 / 追加颜色 / 排除颜色）与店铺无关，另存时跟着走。
+        "keep_colors",
+        "append_colors",
+        "exclude_colors",
         # 刊登模式必须跟着走：否则跨境/3PF 模板另存后会静默退回 site。
         "listing_mode",
         "default_sku",
@@ -5823,6 +5832,165 @@ def get_store_listing_copy_detail(listing_copy_id: str) -> dict[str, Any] | None
         return _store_listing_copy_detail(data, item)
 
 
+
+def _match_listing_copy_color(colors: list[str], raw: Any) -> str:
+    keys = _template_color_match_keys(raw)
+    if not keys:
+        return ""
+    for color in colors:
+        if _template_color_match_keys(color) & keys:
+            return color
+    return ""
+
+
+def _dedupe_listing_copy_colors(colors: list[str]) -> list[str]:
+    result: list[str] = []
+    keysets: list[set[str]] = []
+    for color in colors:
+        keys = _template_color_match_keys(color)
+        if any(keys & existing for existing in keysets):
+            continue
+        keysets.append(keys)
+        result.append(color)
+    return result
+
+
+def _apply_listing_copy_color_image_updates(
+    data: dict[str, Any],
+    item: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    now: str,
+) -> None:
+    """副本编辑器颜色图：替换某颜色的图片、追加新颜色+图片；自动补齐新颜色 SKU/价格。"""
+
+    listing_copy_id = str(item.get("id") or "")
+    old_colors = _normalize_recognized_colors(item.get("recognized_colors") or [])
+    if not old_colors:
+        # 老副本缺 recognized_colors 时按 SKU 行兜底，避免把已有颜色误判成新追加。
+        derived: list[str] = []
+        for row in data.get("listing_skus", []):
+            if str(row.get("listing_copy_id") or "") != listing_copy_id:
+                continue
+            if str(row.get("sku_source") or "") == "default_sku":
+                continue
+            color = str(row.get("color_code") or row.get("color_cn") or "").strip()
+            if color:
+                derived.append(color)
+        old_colors = _dedupe_listing_copy_colors(_normalize_recognized_colors(derived))
+
+    requested = payload.get("recognized_colors")
+    if requested is None:
+        final_colors = list(old_colors)
+    else:
+        final_colors = _dedupe_listing_copy_colors(_normalize_recognized_colors(requested))
+    if not final_colors:
+        final_colors = list(old_colors)
+    missing_old = [color for color in old_colors if not _match_listing_copy_color(final_colors, color)]
+    if missing_old:
+        raise ValueError("暂不支持删除已有颜色：" + "、".join(missing_old))
+
+    old_map_raw = _normalize_variant_image_map(item.get("variant_image_map") or {})
+    old_map = _variant_image_map_for_colors(old_map_raw, old_colors) if old_colors else old_map_raw
+    map_input = payload.get("variant_image_map")
+    if not isinstance(map_input, dict):
+        map_input = {**old_map}
+    final_map = _variant_image_map_for_colors(map_input, final_colors)
+
+    raw_uploads = payload.get("variant_image_uploads")
+    uploads = raw_uploads if isinstance(raw_uploads, dict) else {}
+    resolved_uploads: dict[str, tuple[str, str]] = {}
+    for raw_color, raw_upload_id in uploads.items():
+        target_color = _match_listing_copy_color(final_colors, raw_color)
+        if not target_color:
+            continue
+        resolved = resolve_image_upload(
+            str(raw_upload_id or ""), storage_dir=settings.STORAGE_DIR, kind="copy_color_image"
+        )
+        if not resolved:
+            raise ValueError(f"颜色图上传记录不存在：{raw_color}")
+        path, _content_type = resolved
+        resolved_uploads[target_color] = (str(path), str(raw_upload_id))
+        if not final_map.get(target_color):
+            final_map[target_color] = Path(path).name
+
+    old_paths = _normalize_variant_image_map(item.get("variant_image_paths") or {})
+    old_upload_ids = _normalize_variant_image_map(item.get("variant_image_upload_ids") or {})
+    new_paths: dict[str, str] = {}
+    new_upload_ids: dict[str, str] = {}
+    for color in final_colors:
+        if color in resolved_uploads:
+            path_text, upload_id = resolved_uploads[color]
+            new_paths[color] = path_text
+            new_upload_ids[color] = upload_id
+            continue
+        old_file = old_map.get(color) or old_map.get(_match_listing_copy_color(list(old_map.keys()), color)) or ""
+        new_file = final_map.get(color) or ""
+        if old_file and new_file == old_file:
+            old_path = old_paths.get(color) or old_paths.get(_match_listing_copy_color(list(old_paths.keys()), color)) or ""
+            if old_path:
+                new_paths[color] = old_path
+                old_upload_id = old_upload_ids.get(color) or old_upload_ids.get(
+                    _match_listing_copy_color(list(old_upload_ids.keys()), color)
+                ) or ""
+                if old_upload_id:
+                    new_upload_ids[color] = old_upload_id
+
+    item["recognized_colors"] = final_colors
+    item["variant_image_map"] = final_map
+    item["variant_image_paths"] = new_paths
+    item["variant_image_upload_ids"] = new_upload_ids
+    missing_appended = _missing_appended_color_images(
+        final_colors, final_map, item.get("append_colors") or []
+    )
+    item["append_color_missing_images"] = missing_appended
+    if not missing_appended:
+        item["append_color_recognition_error"] = ""
+
+    existing_skus = [
+        row for row in data.get("listing_skus", [])
+        if str(row.get("listing_copy_id") or "") == listing_copy_id
+    ]
+    for row in existing_skus:
+        color = _match_listing_copy_color(
+            final_colors, str(row.get("color_code") or row.get("color_cn") or "")
+        )
+        if color and final_map.get(color):
+            row["variant_image"] = final_map[color]
+            row["updated_at"] = now
+
+    added_colors = [
+        color for color in final_colors if not _match_listing_copy_color(old_colors, color)
+    ]
+    if added_colors:
+        base = next(
+            (row for row in data.get("base_products", []) if row.get("id") == item.get("base_product_id")),
+            None,
+        )
+        template = next(
+            (row for row in data.get("store_templates", []) if row.get("id") == item.get("template_id")),
+            None,
+        ) or item
+        if base is not None:
+            generated_skus = _generate_listing_skus(base, template, item)
+            new_skus = [
+                row for row in generated_skus
+                if str(row.get("sku_source") or "") != "default_sku"
+                and _match_listing_copy_color(
+                    added_colors, str(row.get("color_code") or row.get("color_cn") or "")
+                )
+            ]
+            if new_skus:
+                data.setdefault("listing_skus", []).extend(new_skus)
+                new_prices = _generate_listing_prices(
+                    template,
+                    item,
+                    new_skus,
+                    base_price_tiers=base.get("price_tiers") or [],
+                )
+                data.setdefault("listing_prices", []).extend(new_prices)
+
+
 def update_store_listing_copy(listing_copy_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     editable = {
         "title", "description", "description_status", "normal_price", "sale_price", "sizes",
@@ -5871,6 +6039,12 @@ def update_store_listing_copy(listing_copy_id: str, payload: dict[str, Any]) -> 
         changed = {key: deepcopy(value) for key, value in payload.items() if key in editable}
         if "title" in changed:
             changed["listing_title"] = changed.pop("title")
+            previous_title = str(item.get("listing_title") or "").strip()
+            next_title = str(changed.get("listing_title") or "").strip()
+            if next_title != previous_title:
+                # 人工改了副本标题：翻译失败提醒视为已处理。
+                changed["title_translation_status"] = ""
+                changed["title_translation_error"] = ""
         # Normalize (never raise) the CNSC config so partial editor progress can be
         # saved; the readiness gate recomputes problems from the normalized shape.
         if "target_site_stores" in changed:
@@ -5927,6 +6101,8 @@ def update_store_listing_copy(listing_copy_id: str, payload: dict[str, Any]) -> 
             snapshot = item.get("category_profile_snapshot") or {}
             item["profile_snapshot_hash"] = hash_profile_snapshot(snapshot) if snapshot else ""
         now = utc_now()
+        if any(key in payload for key in ("recognized_colors", "variant_image_map", "variant_image_uploads")):
+            _apply_listing_copy_color_image_updates(data, item, payload, now=now)
         for row, update in sku_updates:
             if "stock" in update:
                 row["stock"] = _validated_non_negative_number(update.get("stock"), "SKU 库存", integer=True)
@@ -6174,6 +6350,7 @@ def _copy_base_products_to_templates_in_store(
     base_product_ids: list[str],
     wanted_template_ids: list[str],
     now: str,
+    prepared: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Copy one or more base products to one or more store templates inside an
     already locked store. Returns an aggregated result whose top-level keys match the
@@ -6229,7 +6406,8 @@ def _copy_base_products_to_templates_in_store(
                     "message": "该模板的类目必填项规则还没采集，请先在该店铺采集一次当前页",
                 })
                 continue
-            listing_copy = _build_store_listing_copy(base, template, now, data)
+            assistance = (prepared or {}).get((base_product_id, template_id))
+            listing_copy = _build_store_listing_copy(base, template, now, data, assistance=assistance)
             skus = _generate_listing_skus(base, template, listing_copy)
             prices = _generate_listing_prices(template, listing_copy, skus, base_price_tiers=base.get("price_tiers") or [])
             data["store_listing_copies"].append(listing_copy)
@@ -6287,7 +6465,12 @@ def _copy_base_products_to_templates_in_store(
     }
 
 
-def copy_base_product_to_store_templates(base_product_id: str, template_ids: list[str] | str) -> dict[str, Any]:
+def copy_base_product_to_store_templates(
+    base_product_id: str,
+    template_ids: list[str] | str,
+    *,
+    prepared: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Legacy single-product entry point, kept so existing callers/tests work
     unchanged. For multi-product batch use copy_base_products_to_store_templates."""
     if isinstance(template_ids, str):
@@ -6299,13 +6482,24 @@ def copy_base_product_to_store_templates(base_product_id: str, template_ids: lis
     now = utc_now()
     # 生成副本只动基础商品 + 副本/SKU/价格（都是拆分集合）：主库不读也不写。
     with locked_store(split_keys=("base_products", "store_listing_copies", "listing_skus", "listing_prices")) as (data, save):
-        result = _copy_base_products_to_templates_in_store(data, [base_product_id], wanted_template_ids, now)
+        result = _copy_base_products_to_templates_in_store(
+            data,
+            [base_product_id],
+            wanted_template_ids,
+            now,
+            prepared=prepared,
+        )
         if result["created"]:
             save(data)
         return result
 
 
-def copy_base_products_to_store_templates(base_product_ids: list[str], template_ids: list[str] | str) -> dict[str, Any]:
+def copy_base_products_to_store_templates(
+    base_product_ids: list[str],
+    template_ids: list[str] | str,
+    *,
+    prepared: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Copy multiple base products to one or more store templates in one locked
     write. Missing ids are reported per-product rather than aborting the batch."""
     if isinstance(template_ids, str):
@@ -6317,7 +6511,13 @@ def copy_base_products_to_store_templates(base_product_ids: list[str], template_
     now = utc_now()
     # 同上：批量生成副本也只动基础商品 + 副本/SKU/价格。
     with locked_store(split_keys=("base_products", "store_listing_copies", "listing_skus", "listing_prices")) as (data, save):
-        result = _copy_base_products_to_templates_in_store(data, requested, wanted_template_ids, now)
+        result = _copy_base_products_to_templates_in_store(
+            data,
+            requested,
+            wanted_template_ids,
+            now,
+            prepared=prepared,
+        )
         if result["created"]:
             save(data)
         return result
@@ -8719,6 +8919,288 @@ def _normalize_recognized_colors(value: Any) -> list[str]:
     return result
 
 
+def _normalize_template_color_list(value: Any) -> list[str]:
+    """模板级搬运颜色列表（保留/追加）：支持逗号/顿号串或数组，规范化并保序去重。"""
+
+    if isinstance(value, str):
+        items = [item.strip() for item in re.split(r"[,，、;；\n]+", value) if item.strip()]
+    elif isinstance(value, list):
+        items = [str(item or "").strip() for item in value if str(item or "").strip()]
+    else:
+        items = []
+    seen_keys: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        label = normalize_color_label(item)
+        if not label:
+            continue
+        keys = _template_color_match_keys(label)
+        if keys & seen_keys:
+            continue
+        seen_keys |= keys
+        result.append(label)
+    return result[:50]
+
+
+def _template_color_match_keys(value: Any) -> set[str]:
+    """模板颜色匹配键：原始写法 + 中文色名归到英文色板后的键（黑色↔Black）。"""
+
+    label = normalize_color_label(str(value or "").strip())
+    if not label:
+        return set()
+    keys = {_color_match_key(label)}
+    if not any(ch.isascii() for ch in label):
+        try:
+            from workers.asset_scanner.scanner import _detect_chinese_color_option
+
+            mapped = _detect_chinese_color_option(label) or ""
+            if mapped:
+                keys.add(_color_match_key(mapped))
+        except Exception:  # noqa: BLE001 - 色板不可用时退回原始键
+            pass
+    return keys
+
+
+def _template_keep_colors(template: dict[str, Any]) -> list[str]:
+    return _normalize_template_color_list((template or {}).get("keep_colors"))
+
+
+def _template_append_colors(template: dict[str, Any]) -> list[str]:
+    return _normalize_template_color_list((template or {}).get("append_colors"))
+
+
+def _template_exclude_colors(template: dict[str, Any]) -> list[str]:
+    return _normalize_template_color_list((template or {}).get("exclude_colors"))
+
+
+def _template_has_color_adjustment(template: dict[str, Any]) -> bool:
+    return bool(
+        _template_keep_colors(template)
+        or _template_append_colors(template)
+        or _template_exclude_colors(template)
+    )
+
+
+def _resolve_template_colors(base: dict[str, Any], template: dict[str, Any]) -> list[str]:
+    """按模板搬运设置解析最终颜色轴。
+
+    保留颜色留空 = 保留基础商品全部原色；填写后只保留匹配的颜色（按原顺序）；
+    再按模板「追加颜色」的顺序追加，最后移除「排除颜色」（排除优先）；全部按颜色
+    匹配键去重/比较（支持 黑色↔Black）。
+    """
+
+    base_colors = [
+        str(item or "").strip()
+        for item in (base.get("recognized_colors") or [])
+        if str(item or "").strip()
+    ]
+    keep_colors = _template_keep_colors(template)
+    append_colors = _template_append_colors(template)
+    result: list[str] = []
+    result_keys: list[set[str]] = []
+
+    def add(raw: Any) -> None:
+        label = normalize_color_label(str(raw or "").strip())
+        if not label:
+            return
+        keys = _template_color_match_keys(label)
+        if any(keys & existing for existing in result_keys):
+            return
+        result.append(label)
+        result_keys.append(keys)
+
+    if keep_colors:
+        keep_keys: set[str] = set()
+        for color in keep_colors:
+            keep_keys |= _template_color_match_keys(color)
+        for color in base_colors:
+            if _template_color_match_keys(color) & keep_keys:
+                add(color)
+    else:
+        for color in base_colors:
+            add(color)
+    for color in append_colors:
+        add(color)
+    exclude_keys: set[str] = set()
+    for color in _template_exclude_colors(template):
+        exclude_keys |= _template_color_match_keys(color)
+    if exclude_keys:
+        result = [
+            color
+            for color, keys in zip(result, result_keys)
+            if not (keys & exclude_keys)
+        ]
+    return result
+
+
+def _missing_appended_color_images(
+    resolved_colors: list[str],
+    variant_image_map: dict[str, str],
+    append_colors: list[str],
+) -> list[str]:
+    """追加颜色中最终仍在颜色轴上、但没有任何颜色图的颜色（按最终颜色名返回）。"""
+
+    if not append_colors:
+        return []
+    mapped_keys: set[str] = set()
+    for color in variant_image_map:
+        mapped_keys |= _template_color_match_keys(color)
+    missing: list[str] = []
+    for append in append_colors:
+        append_keys = _template_color_match_keys(append)
+        matched_resolved = [
+            color
+            for color in resolved_colors
+            if _template_color_match_keys(color) & append_keys
+        ]
+        if not matched_resolved:
+            continue
+        if not (append_keys & mapped_keys):
+            missing.append(matched_resolved[0])
+    return missing
+
+
+def _filter_template_color_tiers(tiers: Any, resolved_colors: list[str]) -> list[dict[str, Any]]:
+    """保留/追加改变颜色轴后，颜色绑定价格档只保留最终颜色（未绑定档原样保留）。"""
+
+    if not isinstance(tiers, list):
+        return []
+    resolved_pairs = [
+        (color, _template_color_match_keys(color))
+        for color in resolved_colors
+        if str(color or "").strip()
+    ]
+    result: list[dict[str, Any]] = []
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        tier_colors = [
+            str(item or "").strip() for item in tier.get("colors") or [] if str(item or "").strip()
+        ]
+        if not tier_colors:
+            result.append(deepcopy(tier))
+            continue
+        matched: list[str] = []
+        for tier_color in tier_colors:
+            tier_keys = _template_color_match_keys(tier_color)
+            for resolved_color, resolved_keys in resolved_pairs:
+                if tier_keys & resolved_keys and resolved_color not in matched:
+                    matched.append(resolved_color)
+        if matched:
+            copied = deepcopy(tier)
+            copied["colors"] = matched
+            result.append(copied)
+    return result
+
+
+def _filter_copy_color_images(
+    base: dict[str, Any],
+    resolved_colors: list[str],
+    product_images: list[Any],
+    main_image: Any,
+) -> tuple[list[str], str]:
+    """把不在最终颜色轴上的基础商品颜色图从副本商品图/主图中移除。
+
+    默认商品图顺序是「主图 → 模特图 → 颜色图」；如果模板保留/排除颜色去掉了某个
+    颜色，但副本仍原样复制 base.product_images（甚至 base.main_image 就是被排除颜色
+    的图），那个颜色的颜色图还会出现在商品图和主图里。这里只移除「确实绑定在被去掉
+    颜色上、且没有任何最终颜色复用」的图片；主图被移除时自动换到第一张剩余商品图。
+    """
+
+    base_map = _normalize_variant_image_map(base.get("variant_image_map") or {})
+    if not base_map:
+        return [str(name or "").strip() for name in product_images or [] if str(name or "").strip()], str(main_image or "").strip()
+    final_keys = [
+        _template_color_match_keys(color)
+        for color in resolved_colors
+        if str(color or "").strip()
+    ]
+    kept_images: set[str] = set()
+    removed_images: set[str] = set()
+    for raw_color, file_name in base_map.items():
+        name = str(file_name or "").strip()
+        if not name:
+            continue
+        keys = _template_color_match_keys(raw_color)
+        if any(keys & final for final in final_keys):
+            kept_images.add(name.casefold())
+        else:
+            removed_images.add(name.casefold())
+    removed_images -= kept_images
+    original_images = [str(name or "").strip() for name in product_images or [] if str(name or "").strip()]
+    if not removed_images:
+        return original_images, str(main_image or "").strip()
+    filtered = [name for name in original_images if name.casefold() not in removed_images]
+    main_text = str(main_image or "").strip()
+    new_main = main_text
+    if main_text and main_text.casefold() in removed_images:
+        new_main = filtered[0] if filtered else ""
+        if not new_main:
+            # 商品图全被过滤掉：用仍保留颜色的颜色图兜底（按最终颜色顺序找）。
+            for color in resolved_colors:
+                color_keys = _template_color_match_keys(color)
+                for raw_color, file_name in base_map.items():
+                    if color_keys & _template_color_match_keys(raw_color) and file_name.casefold() not in removed_images:
+                        new_main = str(file_name)
+                        break
+                if new_main:
+                    break
+            if new_main and new_main not in filtered:
+                filtered.insert(0, new_main)
+        if not new_main:
+            new_main = main_text
+    return filtered, new_main
+
+
+def _append_append_color_images_to_product_images(
+    template: dict[str, Any],
+    resolved_colors: list[str],
+    variant_image_map: dict[str, str],
+    product_images: list[Any],
+) -> list[str]:
+    """模板「追加颜色」的识别图也要进副本商品图（主图列表）。
+
+    追加颜色图通常由运营直接放进商品图片，但商品图满 9 张后会挤不进 base.product_images，
+    或候选来自未加入商品图的素材；AI 绑定到追加颜色后，这里把对应图片补进副本商品图。
+    图片已存在不重复；超过 9 张上限时从原商品图尾部让位（保留原主图），确保追加色图在列表里。
+    """
+
+    append_colors = _template_append_colors(template)
+    if not append_colors:
+        return [str(name or "").strip() for name in product_images or [] if str(name or "").strip()]
+    existing = [
+        str(name or "").strip() for name in product_images or [] if str(name or "").strip()
+    ]
+    seen = {name.casefold() for name in existing}
+    additions: list[str] = []
+    for append_color in append_colors:
+        keys = _template_color_match_keys(append_color)
+        target_color = next(
+            (color for color in resolved_colors if _template_color_match_keys(color) & keys),
+            "",
+        )
+        if not target_color:
+            continue
+        file_name = str(variant_image_map.get(target_color) or "").strip()
+        if not file_name:
+            for raw_color, raw_file_name in variant_image_map.items():
+                if _template_color_match_keys(raw_color) & keys and str(raw_file_name or "").strip():
+                    file_name = str(raw_file_name).strip()
+                    break
+        if not file_name or file_name.casefold() in seen:
+            continue
+        seen.add(file_name.casefold())
+        additions.append(file_name)
+    if not additions:
+        return existing
+    if len(existing) + len(additions) > PRODUCT_IMAGE_LIMIT:
+        remove_count = len(existing) + len(additions) - PRODUCT_IMAGE_LIMIT
+        # 保留第 1 张原主图（如有），从原商品图尾部腾出位置给追加颜色图。
+        keep_count = max(1 if existing else 0, len(existing) - remove_count)
+        existing = existing[:keep_count]
+    return [*existing, *additions]
+
+
 def _normalize_zero_stock_colors(value: Any) -> list[str]:
     """模板级「库存清零颜色」：这些颜色的所有尺码库存写 0。
 
@@ -8857,6 +9339,14 @@ def _variant_image_map_for_colors(value: Any, colors: list[Any]) -> dict[str, st
     result: dict[str, str] = {}
     for color in normalized_colors:
         file_name = image_map.get(color) or by_lower.get(color.lower()) or by_key.get(_color_match_key(color)) or ""
+        if not file_name:
+            # 模板填中文色名（黑色）而基础商品图映射是英文（Black）时，按色板匹配键
+            # 复用到基础商品同色图，避免把已绑定的原色图漏掉后误报追加颜色缺图。
+            color_keys = _template_color_match_keys(color)
+            for raw_color, raw_file_name in image_map.items():
+                if color_keys & _template_color_match_keys(raw_color):
+                    file_name = raw_file_name
+                    break
         if file_name:
             result[color] = file_name
     return result
@@ -8873,6 +9363,44 @@ def _replace_listing_skus_and_prices(
     listing_copy_id = listing_copy.get("id") or ""
     data.setdefault("listing_skus", [])
     data.setdefault("listing_prices", [])
+    # 重建 SKU 时按当前模板搬运设置重新解析颜色轴，仍不影响其他副本。
+    listing_copy["keep_colors"] = _template_keep_colors(template)
+    listing_copy["append_colors"] = _template_append_colors(template)
+    listing_copy["exclude_colors"] = _template_exclude_colors(template)
+    listing_copy["recognized_colors"] = _resolve_template_colors(base, template)
+    base_map = _variant_image_map_for_colors(
+        base.get("variant_image_map") or {}, listing_copy["recognized_colors"]
+    )
+    previous_map = _variant_image_map_for_colors(
+        listing_copy.get("variant_image_map") or {}, listing_copy["recognized_colors"]
+    )
+    listing_copy["variant_image_map"] = {**base_map, **previous_map}
+    listing_copy["variant_image_paths"] = _variant_image_map_for_colors(
+        listing_copy.get("variant_image_paths") or {}, listing_copy["recognized_colors"]
+    )
+    listing_copy["append_color_missing_images"] = _missing_appended_color_images(
+        listing_copy["recognized_colors"],
+        listing_copy["variant_image_map"],
+        listing_copy["append_colors"],
+    )
+    if not listing_copy["append_color_missing_images"]:
+        listing_copy["append_color_recognition_error"] = ""
+    if _template_has_color_adjustment(template):
+        listing_copy["product_images"], listing_copy["main_image"] = _filter_copy_color_images(
+            base,
+            listing_copy["recognized_colors"],
+            listing_copy.get("product_images") or [],
+            listing_copy.get("main_image") or "",
+        )
+        listing_copy["price_tiers"] = _filter_template_color_tiers(
+            listing_copy.get("price_tiers") or [], listing_copy["recognized_colors"]
+        )
+    listing_copy["product_images"] = _append_append_color_images_to_product_images(
+        template,
+        listing_copy["recognized_colors"],
+        listing_copy["variant_image_map"],
+        listing_copy.get("product_images") or [],
+    )
     skus = _generate_listing_skus(base, template, listing_copy)
     # 重建 SKU 时刷新模板级清零颜色快照，副本编辑器的提示不会过期。
     listing_copy["zero_stock_colors"] = list(template.get("zero_stock_colors") or [])
@@ -9900,6 +10428,12 @@ def _normalize_store_template_payload(payload: dict[str, Any], *, now: str) -> d
         # 模板级库存清零规则：生成 SKU 时这些颜色的行库存写 0（CNSC 写三仓，
         # 3PF/本土写单列库存）。只作用于此后新建的副本，不回写存量副本。
         "zero_stock_colors": _normalize_zero_stock_colors(payload.get("zero_stock_colors")),
+        # 模板级搬运设置：保留颜色（留空=全部原色，填写=只保留列出的）+
+        # 追加颜色（按顺序追加）+ 排除颜色（最后移除、排除优先）。只作用于此后
+        # 新建的副本，不回写存量副本。
+        "keep_colors": _normalize_template_color_list(payload.get("keep_colors")),
+        "append_colors": _normalize_template_color_list(payload.get("append_colors")),
+        "exclude_colors": _normalize_template_color_list(payload.get("exclude_colors")),
         "cnsc_import_sku_rows": deepcopy(payload.get("cnsc_import_sku_rows") or []),
         "missing_configuration": list(payload.get("missing_configuration") or []),
         "main_image_watermark": _normalize_watermark_reference(payload.get("main_image_watermark")),
@@ -10234,13 +10768,9 @@ def _normalize_fixed_product_images(value: Any) -> list[dict[str, str]]:
     return normalized
 
 
-def _build_store_listing_copy(
-    base: dict[str, Any],
-    template: dict[str, Any],
-    now: str,
-    data: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    cnsc_binding_mode, copy_price_tiers = _cnsc_copy_price_tiers(base, template)
+def _resolve_listing_copy_title(base: dict[str, Any], template: dict[str, Any]) -> str:
+    """复制时解析逻辑标题：基础商品标题 → 回退拼接 → 固定标题兜底占位。"""
+
     base_name = base.get("product_name_cn") or base.get("base_name") or base.get("group_id") or ""
     title = str(base.get("listing_title") or "").strip()
     if not title:
@@ -10250,12 +10780,98 @@ def _build_store_listing_copy(
         # 商品标题为空、或只是「YSC961 / YSC961 YSC961」这种商品名/SKU 占位：
         # 用该店铺模板配的固定标题（跟随店铺绑定，不同店铺各不相同）。
         title = fixed_title
+    return title
+
+
+def _build_store_listing_copy(
+    base: dict[str, Any],
+    template: dict[str, Any],
+    now: str,
+    data: dict[str, Any] | None = None,
+    *,
+    assistance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    assistance = assistance if isinstance(assistance, dict) else {}
+    cnsc_binding_mode, copy_price_tiers = _cnsc_copy_price_tiers(base, template)
+    resolved_colors = _resolve_template_colors(base, template)
+    if _template_has_color_adjustment(template):
+        copy_price_tiers = _filter_template_color_tiers(copy_price_tiers, resolved_colors)
+    resolved_variant_image_map = _variant_image_map_for_colors(
+        base.get("variant_image_map") or {}, resolved_colors
+    )
+    resolved_variant_image_paths: dict[str, str] = {}
+    base_name = base.get("product_name_cn") or base.get("base_name") or base.get("group_id") or ""
+    source_title = _resolve_listing_copy_title(base, template)
+    title = source_title
+    stale = bool(assistance) and (
+        (
+            assistance.get("base_updated_at") is not None
+            and str(assistance.get("base_updated_at") or "") != str(base.get("updated_at") or "")
+        )
+        or (
+            assistance.get("source_title") is not None
+            and str(assistance.get("source_title") or "") != source_title
+        )
+    )
+    stale_message = "商品或模板内容在识别期间发生变化，请重新复制"
+    title_language = str(assistance.get("title_language") or "").strip()
+    title_translation_status = str(assistance.get("title_translation_status") or "").strip()
+    title_translation_error = str(assistance.get("title_translation_error") or "").strip()
+    translated_title = str(assistance.get("translated_title") or "").strip()
+    if stale:
+        translated_title = ""
+        if title_language:
+            title_translation_status = "failed"
+            title_translation_error = stale_message
+    if translated_title:
+        title = translated_title
+    elif title_translation_status == "translated":
+        title_translation_status = "failed"
+        title_translation_error = title_translation_error or "AI 未返回有效标题"
+    append_color_images = assistance.get("append_color_images")
+    if isinstance(append_color_images, dict) and not stale:
+        for raw_color, match in append_color_images.items():
+            if not isinstance(match, dict):
+                continue
+            raw_keys = _template_color_match_keys(raw_color)
+            target_color = next(
+                (
+                    color
+                    for color in resolved_colors
+                    if _template_color_match_keys(color) & raw_keys
+                ),
+                None,
+            )
+            if not target_color:
+                continue
+            file_name = str(match.get("file_name") or "").strip()
+            path_text = str(match.get("path") or "").strip()
+            if file_name:
+                resolved_variant_image_map[target_color] = file_name
+            if path_text:
+                resolved_variant_image_paths[target_color] = path_text
+    append_colors = _template_append_colors(template)
+    append_color_missing_images = _missing_appended_color_images(
+        resolved_colors, resolved_variant_image_map, append_colors
+    )
+    append_color_recognition_error = str(assistance.get("append_color_recognition_error") or "").strip()
+    if stale and append_colors:
+        append_color_recognition_error = stale_message
     size_chart_source = _normalize_size_chart_source(template.get("size_chart_source"))
     # 尺码图表选「选择模板」时表单页上没有可引用的尺码图地址（表单项里只有
     # 「上传图片 / 选择模板 / 同步」，没有预览图），描述末尾要靠店铺模板里一并上传的
     # 这张本地图，所以来源是模板时本地上传的图照样带给副本（2026-09-23 起）。
     # 没上传时这里是空路径，行为与改动前一致（描述那张尺码表图降级为警告）。
     size_chart = _size_chart_fields_from_template(template)
+    copy_product_images = list(base.get("product_images") or [])
+    copy_main_image = str(base.get("main_image") or "").strip()
+    if _template_has_color_adjustment(template):
+        copy_product_images, copy_main_image = _filter_copy_color_images(
+            base, resolved_colors, copy_product_images, copy_main_image
+        )
+    copy_product_images = _append_append_color_images_to_product_images(
+        template, resolved_colors, resolved_variant_image_map, copy_product_images
+    )
     snapshot = _profile_snapshot_for_template(template, data or {})
     attribute_values = deepcopy(template.get("attribute_values") or template.get("category_attributes") or {})
     copy_category_id, copy_category_path, category_from_base = _resolve_copy_category(base, template, data)
@@ -10338,26 +10954,38 @@ def _build_store_listing_copy(
         "main_sku": base.get("main_sku") or base.get("group_id") or "",
         "product_name_cn": base_name,
         "listing_title": title,
+        "original_title": source_title,
+        "title_language": title_language,
+        "title_translation_status": title_translation_status,
+        "title_translation_error": title_translation_error,
         # 模板固定描述优先：店铺模板「模板基础 → 描述模板」填写的固定描述对
         # 所有复制到该模板的详情生效；留空才回退到基础商品自己的详情。
         "description": str(template.get("description") or "").strip() or str(base.get("description") or "").strip(),
         "discount_label": template.get("discount_label") or "",
         "discount_id": template.get("discount_id") or "",
         "asset_root": base.get("asset_root") or "",
-        "main_image": base.get("main_image") or "",
+        "main_image": copy_main_image,
         # 产品图顺序 = 商品维护「产品图顺序」里操作员排好的顺序，原样带到副本、自动化
         # 参数和马帮草稿。曾按 template_id 重排第 2..N 张（规避 Shopee 重复刊登检测），
         # 但那会让操作员排好的顺序在副本里就变掉，2026-09-20 移除。
-        "product_images": list(base.get("product_images") or []),
+        "product_images": copy_product_images,
         # 模板「固定产品图」快照：商品图之后补位用（模板 owned，副本只读不改）。
         "fixed_product_images": deepcopy(template.get("fixed_product_images") or []),
         # 「自动补全到 9 张」快照：商品图 + 固定图不足 9 张时重复一轮商品图。
         "product_images_autofill_to_nine": bool(template.get("product_images_autofill_to_nine")),
         "size_chart_image": size_chart["size_chart_image"],
         "size_chart_image_path": size_chart["size_chart_image_path"],
-        "recognized_colors": list(base.get("recognized_colors") or []),
+        "recognized_colors": list(resolved_colors),
         "recognized_attributes": dict(base.get("recognized_attributes") or {}),
-        "variant_image_map": dict(base.get("variant_image_map") or {}),
+        "variant_image_map": dict(resolved_variant_image_map),
+        # AI 识别出的追加颜色图路径（不在基础商品资产索引里的文件，直接存绝对路径供自动化读取）。
+        "variant_image_paths": dict(resolved_variant_image_paths),
+        # 模板搬运设置快照：副本保留解析后的颜色轴与来源配置。
+        "keep_colors": _template_keep_colors(template),
+        "append_colors": append_colors,
+        "exclude_colors": _template_exclude_colors(template),
+        "append_color_missing_images": append_color_missing_images,
+        "append_color_recognition_error": append_color_recognition_error,
         "attribute_values": attribute_values,
         "category_attributes": deepcopy(attribute_values),
         "variation": _normalize_variation(template.get("variation") or {}),
@@ -10463,7 +11091,12 @@ def _cnsc_sale_price(original: Any, sale: Any, discount_percent: float | None = 
 
 
 def _generate_listing_skus(base: dict[str, Any], template: dict[str, Any], listing_copy: dict[str, Any]) -> list[dict[str, Any]]:
-    colors = [str(item or "").strip() for item in base.get("recognized_colors") or [] if str(item or "").strip()] or ["default"]
+    if isinstance(listing_copy.get("recognized_colors"), list):
+        colors = [str(item or "").strip() for item in listing_copy.get("recognized_colors") or [] if str(item or "").strip()]
+    else:
+        colors = [str(item or "").strip() for item in base.get("recognized_colors") or [] if str(item or "").strip()]
+    colors = colors or ["default"]
+    copy_variant_image_map = _normalize_variant_image_map(listing_copy.get("variant_image_map") or {})
     mode = normalize_listing_mode(listing_copy.get("listing_mode"))
     pure_cnsc = mode == "cnsc_global"
     three_pf = mode == LISTING_MODE_CNSC_3PF
@@ -10554,7 +11187,7 @@ def _generate_listing_skus(base: dict[str, Any], template: dict[str, Any], listi
                 "color_cn": color,
                 "size": size,
                 "variant_name": color if size == "default" else f"{color}/{size}",
-                "variant_image": _variant_image_for_color(base, color),
+                "variant_image": copy_variant_image_map.get(color) or copy_variant_image_map.get(color.lower()) or _variant_image_for_color(base, color),
                 "stock": 0 if color_zeroed else _int_or_empty(template.get("stock")),
                 "price_tier_id": tier.get("id") if tier else "",
                 "global_price_cny": global_price_cny,
@@ -11061,6 +11694,12 @@ def _check_automation_readiness(
             missing.append("description_profile_version_id")
     if listing_copy.get("description_status") == "pending":
         missing.append("description_pending")
+    # 复制时的 AI 辅助失败/缺图只提醒、不阻塞自动化：标题已保留原标题，颜色图
+    # 继续按现有主图兜底，操作员可在副本编辑器里补图/改标题。
+    if str(listing_copy.get("title_translation_status") or "").strip() == "failed":
+        missing.append("title_translation_failed")
+    if listing_copy.get("append_color_missing_images"):
+        missing.append("append_color_missing_images")
     if not skus:
         missing.append("listing_skus")
     if not prices:
@@ -11374,6 +12013,23 @@ def _build_browser_inputs(
         skus, prices = _order_sku_rows_by_colors(skus, prices, colors)
     variant_image_map = _normalize_variant_image_map(listing_copy.get("variant_image_map") or {})
     variant_image_paths = _asset_path_map_for_names(assets, variant_image_map)
+    # AI 识别出的追加颜色图（副本快照里的颜色 → 绝对路径）不在基础商品资产索引里：直接覆盖。
+    copy_variant_paths = listing_copy.get("variant_image_paths")
+    if isinstance(copy_variant_paths, dict):
+        recognized = {
+            str(color or "").strip()
+            for color in listing_copy.get("recognized_colors") or []
+            if str(color or "").strip()
+        }
+        for color, raw_path in copy_variant_paths.items():
+            color_name = str(color or "").strip()
+            path_text = str(raw_path or "").strip()
+            if not color_name or not path_text or not Path(path_text).is_file():
+                continue
+            if color_name not in variant_image_map and (recognized and color_name not in recognized):
+                continue
+            variant_image_paths[color_name] = path_text
+            variant_image_map.setdefault(color_name, Path(path_text).name)
     # 默认 SKU(白T恤) 必须是颜色轴的最后一个、且其 SKU 行排在末尾：马帮按颜色轴
     # 生成网格、执行器按行号逐行填写，两处顺序必须一致（SKU 行读取时按 color_code
     # 排序，所以这里显式重排）。跨境恒不参与，输出与改动前完全一致。

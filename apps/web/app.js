@@ -6590,6 +6590,37 @@ window.addEventListener("resize", () => {
 });
 
 
+document.addEventListener("click", (event) => {
+  if (!state.listingCopyColorPickerColor) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest("#listing-copy-color-image-picker-popup")) return;
+  if (target.closest("#listing-copy-color-image-map [data-listing-copy-color-pick]")) return;
+  closeListingCopyColorImagePicker();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.id === "listing-copy-add-color-input") {
+    event.preventDefault();
+    addListingCopyColor();
+    return;
+  }
+  if (event.key !== "Escape" || !state.listingCopyColorPickerColor) return;
+  closeListingCopyColorImagePicker();
+});
+
+document.addEventListener("scroll", (event) => {
+  if (!state.listingCopyColorPickerColor) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest("#listing-copy-color-image-picker-popup")) return;
+  // 弹窗/弹层滚动时跟着触发按钮重新定位，不因一次滚动直接把颜色图弹层关掉。
+  positionListingCopyColorImagePicker();
+}, true);
+
+window.addEventListener("resize", () => {
+  if (state.listingCopyColorPickerColor) positionListingCopyColorImagePicker();
+});
+
 function moveBaseImage(fromIndex, toIndex) {
   if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
   const rows = state.editingBaseProductImages;
@@ -7615,6 +7646,9 @@ function renderStoreTemplateCards() {
           : ""}
         <span>价格 · <code>${escapeHtml(price || "未设置")}</code></span>
         <span>尺码 · <code>${escapeHtml(sizes)}</code></span>
+        ${(Array.isArray(template.keep_colors) && template.keep_colors.length) || (Array.isArray(template.append_colors) && template.append_colors.length) || (Array.isArray(template.exclude_colors) && template.exclude_colors.length)
+          ? `<span>搬运设置 · <code>${escapeHtml(`${(template.keep_colors || []).length ? `保留 ${(template.keep_colors || []).join("/")}` : "保留全部原色"}${(template.append_colors || []).length ? `；追加 ${(template.append_colors || []).join("/")}` : ""}${(template.exclude_colors || []).length ? `；排除 ${(template.exclude_colors || []).join("/")}` : ""}`)}</code></span>`
+          : ""}
         <span>${cnsc ? "站点" : "活动"} · ${escapeHtml(cnsc ? `${(template.target_site_stores || []).length} 个目标店铺` : `${promotion}${promoProblem ? `（${promoProblem}）` : ""}`)}</span>
         ${templateDescriptionLimitLabel(template) ? `<span>描述配图 · ${escapeHtml(templateDescriptionLimitLabel(template))}</span>` : ""}
         ${cnscMissing.length ? `<span>待补全 · ${escapeHtml(cnscMissing.map(cnscConfigurationLabel).join("、"))}</span>` : ""}
@@ -7785,6 +7819,14 @@ function appendListingCopyRow(tbody, copy, jobs) {
     : copy.description_status === "pending"
       ? "描述待生成"
       : LISTING_COPY_STATUS_LABELS[copy.status] || copy.status || "";
+  const assistChips = [];
+  if (String(copy.title_translation_status || "") === "failed") {
+    assistChips.push(`<span class="copy-assist-chip" title="${escapeHtml(copy.title_translation_error || "标题翻译失败，已保留原标题")}">标题翻译失败</span>`);
+  }
+  const missingAppendColors = Array.isArray(copy.append_color_missing_images) ? copy.append_color_missing_images : [];
+  if (missingAppendColors.length) {
+    assistChips.push(`<span class="copy-assist-chip" title="${escapeHtml(`追加颜色未识别到图片：${missingAppendColors.join("、")}${copy.append_color_recognition_error ? `（${copy.append_color_recognition_error}）` : ""}`)}">追加颜色缺图</span>`);
+  }
   const job = jobs.get(copy.id);
   const autoTone = jobGlyphTone(copy, job);
   const autoLabel = jobGlyphLabel(copy, job);
@@ -7813,7 +7855,7 @@ function appendListingCopyRow(tbody, copy, jobs) {
       <td class="listing-copy-title-cell${titleOverBy ? " is-over-limit" : ""}" title="${escapeHtml(titleOverBy ? `${titleText}（超出 ${titleOverBy} 字符）` : titleText)}">${titleOverBy ? `<span class="listing-copy-title-over">超 ${titleOverBy}</span>` : ""}${escapeHtml(titleText)}</td>
       <td class="listing-copy-num-cell">${escapeHtml(copy.sku_count || 0)}</td>
       <td class="listing-copy-num-cell">${escapeHtml(copy.price_count || 0)}</td>
-      <td><span class="status ${escapeHtml(copy.status || "")}">${escapeHtml(copyStatusLabel)}</span>${promoChip}</td>
+      <td><span class="status ${escapeHtml(copy.status || "")}">${escapeHtml(copyStatusLabel)}</span>${promoChip}${assistChips.join("")}</td>
       <td><span class="row-status"><span class="row-glyph row-glyph--${autoTone}" aria-hidden="true"></span><span class="row-status-label">${escapeHtml(autoLabel)}</span></span></td>
       <td class="table-actions">${actionButtons.join("")}</td>
   `;
@@ -10266,10 +10308,7 @@ async function createStoreTemplate() {
   }
   const selectedProfile = categoryProfile($("store-template-category-profile")?.value || "");
   const currentVersionId = selectedProfile?.active_version_id || selectedProfile?.published_version_id || "";
-  if ($("store-template-category-id")?.value.trim() && !currentVersionId) {
-    result.textContent = "当前平台类目尚未采集必填项规则。";
-    return false;
-  }
+  // 类目尚未采集时仍可先保存，后端以 needs_mabang_import 阻止提前刊登。
   result.textContent = "正在保存店铺模板...";
   const storeSelect = $("store-template-store");
   const selectedStore = storeSelect?.selectedOptions?.[0];
@@ -10389,6 +10428,10 @@ async function createStoreTemplate() {
       default_site_discount_percent: cnscPage ? ($("store-template-default-site-discount-percent")?.value || 40) : null,
       price_tiers: threePf ? [] : priceTiers,
       global_price_cny: threePf ? ($("store-template-global-price")?.value.trim() || "") : "",
+      // 模板级搬运设置：保留颜色（留空=全部原色）+ 追加颜色（按顺序追加）。
+      keep_colors: storeTemplateColorList("store-template-keep-colors"),
+      append_colors: storeTemplateColorList("store-template-append-colors"),
+      exclude_colors: storeTemplateColorList("store-template-exclude-colors"),
       // 模板级库存清零规则（颜色数组）：这些颜色所有尺码库存写 0。
       zero_stock_colors: storeTemplateZeroStockColors(),
       warehouse_stock_defaults: cnscPage ? {
@@ -10480,6 +10523,21 @@ function applyCrossBorderUi() {
 // ===== 店铺模板「库存清零颜色」（模板级库存规则）=====
 // 输入框存逗号串，保存时后端归一化成颜色数组；生成 SKU 时命中颜色的库存写 0
 // （CNSC 写三仓，3PF/本土写单列库存）。只影响保存后新建的副本。
+function storeTemplateColorList(inputId) {
+  const raw = $(inputId)?.value || "";
+  const result = [];
+  const seen = new Set();
+  for (const item of String(raw).split(/[,，、;；\n]+/)) {
+    const color = item.trim();
+    if (!color) continue;
+    const key = color.toLowerCase().replace(/\s+/g, "");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(color);
+  }
+  return result;
+}
+
 function storeTemplateZeroStockColors() {
   const raw = $("store-template-zero-stock-colors")?.value || "";
   return raw.split(/[,，、;；]/).map((item) => item.trim()).filter(Boolean);
@@ -10511,6 +10569,52 @@ function toggleStoreTemplateZeroStockColor(color) {
     : [...current, color]
   ).join(",");
   renderStoreTemplateZeroStockColors();
+}
+
+// 搬运设置（保留/追加/排除颜色）：保留/排除沿用上面 9 个常用色卡；追加颜色
+// 使用「追加专用」色卡（Yellow / Orange / Gray 等原色板没有的颜色），不与原来重复。
+// 点一下把颜色名加入/移出对应输入框；输入框仍可手工填写其他颜色。
+const APPEND_COLOR_QUICK_OPTIONS = [
+  { name: "Yellow", swatch: "#facc15" },
+  { name: "Orange", swatch: "#f97316" },
+  { name: "Gray", swatch: "#9ca3af" },
+  { name: "Beige", swatch: "#e8dcc4" },
+  { name: "Navy", swatch: "#1e3a8a" },
+  { name: "Khaki", swatch: "#c3b091" },
+  { name: "Wine", swatch: "#7f1d1d" },
+  { name: "LightBlue", swatch: "#93c5fd" },
+  { name: "DarkGreen", swatch: "#14532d" },
+];
+const STORE_TEMPLATE_TRANSFER_COLOR_GROUPS = [
+  { inputId: "store-template-keep-colors", options: BASE_QUICK_COLORS },
+  { inputId: "store-template-append-colors", options: APPEND_COLOR_QUICK_OPTIONS },
+  { inputId: "store-template-exclude-colors", options: BASE_QUICK_COLORS },
+];
+const STORE_TEMPLATE_TRANSFER_COLOR_FIELDS = STORE_TEMPLATE_TRANSFER_COLOR_GROUPS.map((group) => group.inputId);
+
+function renderStoreTemplateTransferColorQuick() {
+  for (const { inputId, options } of STORE_TEMPLATE_TRANSFER_COLOR_GROUPS) {
+    const target = $(`${inputId}-quick`);
+    if (!target) continue;
+    const selected = new Set(storeTemplateColorList(inputId).map(storeTemplateZeroStockColorKey));
+    target.innerHTML = options.map(({ name, swatch }) => {
+      const on = selected.has(storeTemplateZeroStockColorKey(name));
+      return `<button type="button" class="color-quick-chip${on ? " is-selected" : ""}" data-transfer-color-field="${escapeHtml(inputId)}" data-transfer-color="${escapeHtml(name)}" aria-pressed="${on}" title="${on ? `取消 ${escapeHtml(name)}` : `选择 ${escapeHtml(name)}`}"><span class="color-quick-dot" style="background:${swatch}"></span><span class="color-quick-name">${escapeHtml(name)}</span>${on ? '<span class="color-quick-check" aria-hidden="true">✓</span>' : ""}</button>`;
+    }).join("");
+  }
+}
+
+function toggleStoreTemplateTransferColor(inputId, color) {
+  const input = $(inputId);
+  if (!input) return;
+  const key = storeTemplateZeroStockColorKey(color);
+  const current = storeTemplateColorList(inputId);
+  const exists = current.some((item) => storeTemplateZeroStockColorKey(item) === key);
+  input.value = (exists
+    ? current.filter((item) => storeTemplateZeroStockColorKey(item) !== key)
+    : [...current, color]
+  ).join(",");
+  renderStoreTemplateTransferColorQuick();
 }
 
 function updateCnscTemplateVisibility() {
@@ -10893,6 +10997,16 @@ async function openStoreTemplateEditor(templateId) {
     $("store-template-zero-stock-colors").value = zeroColors.join(",");
     renderStoreTemplateZeroStockColors();
   }
+  if ($("store-template-keep-colors")) {
+    $("store-template-keep-colors").value = (Array.isArray(template.keep_colors) ? template.keep_colors : []).join(",");
+  }
+  if ($("store-template-append-colors")) {
+    $("store-template-append-colors").value = (Array.isArray(template.append_colors) ? template.append_colors : []).join(",");
+  }
+  if ($("store-template-exclude-colors")) {
+    $("store-template-exclude-colors").value = (Array.isArray(template.exclude_colors) ? template.exclude_colors : []).join(",");
+  }
+  renderStoreTemplateTransferColorQuick();
   renderCnscTargetStoreConfigs();
   updateCnscTemplateVisibility();
   $("store-template-stock").value = template.stock ?? "";
@@ -10988,10 +11102,12 @@ async function openNewStoreTemplateEditor() {
     "store-template-normal-price", "store-template-sale-price", "store-template-stock",
     "store-template-weight-kg", "store-template-package-length-cm", "store-template-package-width-cm",
     "store-template-package-height-cm", "store-template-description", "store-template-default-video-id",
-    "store-template-zero-stock-colors",
+    "store-template-zero-stock-colors", "store-template-keep-colors", "store-template-append-colors",
+    "store-template-exclude-colors",
   ];
   for (const id of resetInputs) { const el = $(id); if (el) el.value = ""; }
   renderStoreTemplateZeroStockColors();
+  renderStoreTemplateTransferColorQuick();
   const name = $("store-template-name"); if (name) name.value = "Mens Tee";
   $("store-template-listing-mode").value = "site";
   renderStoreTemplateSiteOptions("");
@@ -11905,6 +12021,7 @@ async function openListingCopyEditor(copyId) {
   dialog?.showModal();
   if (dialog) dialog.scrollTop = 0;
   const detail = await loadListingCopyDetail(copyId);
+  if (!Array.isArray(state.assets) || !state.assets.length) await loadAssets().catch(() => {});
   state.editingListingCopy = detail;
   state.editingListingCopyImages = [...(detail.product_images || [])];
   if (isCNSCListingCopy(detail)) {
@@ -12010,6 +12127,31 @@ function renderListingCopyEditor(copy) {
   $("listing-copy-editor-meta").textContent = [modeText, copy.store_name, copy.main_sku || copy.group_id, copy.marketplace_category_path].filter(Boolean).join(" · ");
   $("listing-copy-title").value = copy.listing_title || copy.title || "";
   updateListingCopyTitleHint();
+  const titleTranslationWarning = $("listing-copy-title-translation-warning");
+  if (titleTranslationWarning) {
+    if (String(copy.title_translation_status || "") === "failed") {
+      titleTranslationWarning.hidden = false;
+      titleTranslationWarning.textContent = `标题翻译失败，已保留原标题${copy.title_translation_error ? `：${copy.title_translation_error}` : ""}`;
+    } else {
+      titleTranslationWarning.hidden = true;
+      titleTranslationWarning.textContent = "";
+    }
+  }
+  const appendColorWarning = $("listing-copy-append-color-warning");
+  if (appendColorWarning) {
+    const missingColors = Array.isArray(copy.append_color_missing_images) ? copy.append_color_missing_images : [];
+    const recognitionError = String(copy.append_color_recognition_error || "").trim();
+    if (missingColors.length || recognitionError) {
+      const bits = [];
+      if (missingColors.length) bits.push(`追加颜色未识别到图片：${missingColors.join("、")}`);
+      if (recognitionError) bits.push(recognitionError);
+      appendColorWarning.hidden = false;
+      appendColorWarning.textContent = bits.join("；");
+    } else {
+      appendColorWarning.hidden = true;
+      appendColorWarning.textContent = "";
+    }
+  }
   $("listing-copy-description").value = copy.description || "";
   $("listing-copy-stock").value = copy.stock ?? "";
   $("listing-copy-weight-kg").value = copy.weight_kg ?? "";
@@ -12021,7 +12163,9 @@ function renderListingCopyEditor(copy) {
   $("listing-copy-apply-stock").hidden = cnsc;
   renderListingCopyDescriptionProfiles(copy);
   if (!cnsc) renderListingCopyPromotions(copy);
+  initListingCopyColorImageState(copy);
   renderListingCopyProductImages();
+  renderListingCopyColorImages();
   renderListingCopySizeChart(copy);
   renderListingCopyVideo(copy);
   renderListingCopyCnscConfig(copy);
@@ -12118,6 +12262,223 @@ function renderListingCopyProductImages() {
         : "";
     }
   }
+}
+
+
+// ===== 检查店铺刊登副本：颜色图（编辑/追加颜色图）=====
+function listingCopyVariantImageFile(color) {
+  const map = state.editingListingCopyVariantMap || {};
+  if (Object.prototype.hasOwnProperty.call(map, color)) return map[color] || "";
+  const wanted = String(color || "").trim().toLowerCase();
+  const key = Object.keys(map).find((item) => String(item || "").trim().toLowerCase() === wanted);
+  return key ? map[key] || "" : "";
+}
+
+function setListingCopyVariantImageFile(color, fileName) {
+  const map = state.editingListingCopyVariantMap || (state.editingListingCopyVariantMap = {});
+  const wanted = String(color || "").trim().toLowerCase();
+  for (const key of Object.keys(map)) {
+    if (String(key || "").trim().toLowerCase() === wanted) delete map[key];
+  }
+  if (fileName) map[color] = fileName;
+}
+
+function listingCopyColorImageUrl(color) {
+  const pending = (state.editingListingCopyVariantUploads || {})[color];
+  if (pending?.preview_url) return pending.preview_url;
+  const uploadId = (state.editingListingCopyColorUploadIds || {})[color];
+  const fileName = listingCopyVariantImageFile(color);
+  if (uploadId && !fileName) return `/api/uploads/copy-color-image/${encodeURIComponent(uploadId)}?w=160`;
+  // 上传图保存后 map 里是原文件名、没有资产记录；有 uploadIds 时优先走上传预览。
+  if (uploadId && fileName) return `/api/uploads/copy-color-image/${encodeURIComponent(uploadId)}?w=160`;
+  const asset = listingCopyAssetByName(fileName);
+  return asset ? assetImageUrl(asset, 160) : "";
+}
+
+function initListingCopyColorImageState(copy) {
+  let colors = (Array.isArray(copy?.recognized_colors) ? copy.recognized_colors : [])
+    .map((item) => String(item || "").trim())
+    .filter(Boolean);
+  if (!colors.length) {
+    const derived = [];
+    for (const sku of copy?.skus || []) {
+      if (String(sku.sku_source || "") === "default_sku") continue;
+      const color = String(sku.color_code || sku.color_cn || "").trim();
+      if (color && !derived.some((item) => item.toLowerCase() === color.toLowerCase())) derived.push(color);
+    }
+    colors = derived;
+  }
+  state.editingListingCopyColors = colors;
+  state.listingCopySavedColorKeys = new Set(colors.map((color) => String(color || "").trim().toLowerCase()));
+  state.editingListingCopyVariantMap = { ...(copy?.variant_image_map || {}) };
+  state.editingListingCopyVariantUploads = {};
+  state.editingListingCopyColorUploadIds = { ...(copy?.variant_image_upload_ids || {}) };
+  state.listingCopyColorPickerColor = "";
+  const popup = document.getElementById("listing-copy-color-image-picker-popup");
+  if (popup) popup.hidden = true;
+}
+
+function renderListingCopyColorImages() {
+  const root = $("listing-copy-color-image-map");
+  if (!root) return;
+  const colors = state.editingListingCopyColors || [];
+  if (!colors.length) {
+    root.innerHTML = '<p class="muted">还没有颜色，可在下方追加颜色并选择颜色图。</p>';
+    return;
+  }
+  root.innerHTML = colors.map((color) => {
+    const fileName = listingCopyVariantImageFile(color);
+    const imageUrl = listingCopyColorImageUrl(color);
+    const image = imageUrl
+      ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(color)}" />`
+      : '<div class="variant-image-empty"></div>';
+    const saved = (state.listingCopySavedColorKeys || new Set()).has(String(color || "").trim().toLowerCase());
+    const expanded = state.listingCopyColorPickerColor === color;
+    return `
+      <div class="listing-copy-color-row" data-listing-copy-color-row="${escapeHtml(color)}">
+        <strong class="listing-copy-color-name" title="${escapeHtml(color)}">${escapeHtml(color)}</strong>
+        ${image}
+        <button type="button" class="variant-image-trigger${fileName ? "" : " is-empty"}" data-listing-copy-color-pick="${escapeHtml(color)}" aria-haspopup="listbox" aria-expanded="${expanded}" title="选择颜色图（带缩略图）">
+          <span class="variant-image-trigger-label">${escapeHtml(fileName || "未选择颜色图")}</span>
+          <span class="variant-image-trigger-caret" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="secondary-button mini" data-listing-copy-color-upload-trigger="${escapeHtml(color)}">上传图片</button>
+        ${saved ? "" : `<button type="button" class="secondary-button mini" data-listing-copy-remove-new-color="${escapeHtml(color)}">移除</button>`}
+        <input class="file-input-native" type="file" accept="image/png,image/jpeg,image/webp" data-listing-copy-color-upload="${escapeHtml(color)}" tabindex="-1" />
+      </div>
+    `;
+  }).join("");
+}
+
+function listingCopyColorPickerPopup() {
+  let popup = document.getElementById("listing-copy-color-image-picker-popup");
+  if (!popup) {
+    popup = document.createElement("div");
+    popup.id = "listing-copy-color-image-picker-popup";
+    popup.className = "variant-image-picker-popup";
+    popup.setAttribute("role", "listbox");
+    popup.hidden = true;
+    // 副本编辑器是 showModal() 的 <dialog>（top layer）：弹层必须挂在 dialog 内，
+    // 挂 body 会被 dialog/backdrop 盖住点不到。
+    ($("listing-copy-editor-dialog") || document.body).appendChild(popup);
+  }
+  return popup;
+}
+
+function renderListingCopyColorImagePicker() {
+  const popup = listingCopyColorPickerPopup();
+  const color = state.listingCopyColorPickerColor || "";
+  const selectedName = listingCopyVariantImageFile(color);
+  const assets = variantImageAssets(state.editingListingCopy || {});
+  const option = (name, label, asset) => {
+    const selected = name === selectedName;
+    const thumb = asset
+      ? `<img class="variant-image-option-thumb" src="${escapeHtml(assetImageUrl(asset, 160))}" alt="" loading="lazy" />`
+      : '<span class="variant-image-option-thumb variant-image-option-thumb--none" aria-hidden="true">✕</span>';
+    return `<button type="button" class="variant-image-option${selected ? " is-selected" : ""}" role="option" aria-selected="${selected}" data-listing-copy-color-pick-name="${escapeHtml(name)}">${thumb}<span class="variant-image-option-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span></button>`;
+  };
+  const emptyHint = assets.length
+    ? ""
+    : '<p class="variant-image-picker-empty muted">这个商品还没有可选素材，可直接点「上传图片」。</p>';
+  popup.dataset.color = color;
+  popup.innerHTML = `${emptyHint}
+    <div class="variant-image-option-grid">
+      ${option("", "未选择图片", null)}
+      ${assets.map((asset) => option(asset.file_name || "", asset.file_name || "", asset)).join("")}
+    </div>`;
+}
+
+function positionListingCopyColorImagePicker() {
+  const popup = document.getElementById("listing-copy-color-image-picker-popup");
+  const color = state.listingCopyColorPickerColor || "";
+  if (!popup || popup.hidden || !color) return;
+  const trigger = document.querySelector(`#listing-copy-color-image-map [data-listing-copy-color-pick="${CSS.escape(color)}"]`);
+  if (!(trigger instanceof HTMLElement)) return;
+  const rect = trigger.getBoundingClientRect();
+  const margin = 12;
+  const width = Math.min(Math.max(rect.width, 340), window.innerWidth - margin * 2);
+  popup.style.width = `${width}px`;
+  popup.style.left = `${Math.round(Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)))}px`;
+  const contentHeight = Math.min(popup.scrollHeight, 360, window.innerHeight - margin * 2);
+  const spaceBelow = window.innerHeight - margin - (rect.bottom + 6);
+  const spaceAbove = rect.top - 6 - margin;
+  const placeBelow = spaceBelow >= Math.min(contentHeight, 200) || spaceBelow >= spaceAbove;
+  const height = placeBelow
+    ? Math.min(contentHeight, Math.max(140, spaceBelow))
+    : Math.min(contentHeight, Math.max(140, spaceAbove));
+  popup.style.maxHeight = `${Math.round(height)}px`;
+  popup.style.top = `${Math.round(placeBelow ? rect.bottom + 6 : Math.max(margin, rect.top - 6 - height))}px`;
+}
+
+function openListingCopyColorImagePicker(color) {
+  if (!color) return;
+  state.listingCopyColorPickerColor = color;
+  const popup = listingCopyColorPickerPopup();
+  renderListingCopyColorImagePicker();
+  popup.hidden = false;
+  positionListingCopyColorImagePicker();
+  document.querySelectorAll("#listing-copy-color-image-map [data-listing-copy-color-pick]").forEach((node) => {
+    node.setAttribute("aria-expanded", String(node.dataset.listingCopyColorPick === color));
+  });
+}
+
+function closeListingCopyColorImagePicker() {
+  const popup = document.getElementById("listing-copy-color-image-picker-popup");
+  if (popup) popup.hidden = true;
+  state.listingCopyColorPickerColor = "";
+  document.querySelectorAll("#listing-copy-color-image-map [data-listing-copy-color-pick]").forEach((node) => {
+    node.setAttribute("aria-expanded", "false");
+  });
+}
+
+function selectListingCopyColorImage(color, fileName) {
+  if (!color) return;
+  setListingCopyVariantImageFile(color, fileName);
+  if (state.editingListingCopyVariantUploads) delete state.editingListingCopyVariantUploads[color];
+  if (state.editingListingCopyColorUploadIds) delete state.editingListingCopyColorUploadIds[color];
+  closeListingCopyColorImagePicker();
+  renderListingCopyColorImages();
+  $("listing-copy-save-result").textContent = "颜色图已修改，保存副本后生效";
+}
+
+function addListingCopyColor() {
+  const input = $("listing-copy-add-color-input");
+  const hint = $("listing-copy-color-image-hint");
+  const raw = String(input?.value || "").trim();
+  if (!raw) {
+    if (hint) hint.textContent = "请输入颜色名，例如 Yellow 或 黄色";
+    return;
+  }
+  const key = raw.toLowerCase().replace(/\s+/g, "");
+  const colors = state.editingListingCopyColors || (state.editingListingCopyColors = []);
+  if (colors.some((color) => String(color || "").trim().toLowerCase().replace(/\s+/g, "") === key)) {
+    if (hint) hint.textContent = `颜色 ${raw} 已存在`;
+    return;
+  }
+  colors.push(raw);
+  setListingCopyVariantImageFile(raw, "");
+  if (input) input.value = "";
+  renderListingCopyColorImages();
+  if (hint) hint.textContent = `已追加 ${raw}，请选择或上传对应颜色图`;
+}
+
+async function uploadListingCopyColorImage(color, file) {
+  if (!color || !file) return;
+  if (file.size > 10 * 1024 * 1024) throw new Error("颜色图不能超过 10 MB");
+  const info = await api("/api/uploads/copy-color-image", {
+    method: "POST",
+    body: JSON.stringify({
+      file_name: file.name,
+      content_type: file.type,
+      content_base64: await fileAsBase64(file),
+    }),
+  });
+  state.editingListingCopyVariantUploads = state.editingListingCopyVariantUploads || {};
+  state.editingListingCopyVariantUploads[color] = info;
+  setListingCopyVariantImageFile(color, info.file_name || file.name);
+  if (state.editingListingCopyColorUploadIds) delete state.editingListingCopyColorUploadIds[color];
+  renderListingCopyColorImages();
+  $("listing-copy-save-result").textContent = "颜色图已上传，保存副本后生效";
 }
 
 function moveListingCopyImage(fromIndex, toIndex) {
@@ -12923,6 +13284,15 @@ function collectListingCopyPayload() {
     warehouseStocksBySku.get(skuId)[code] = input.value;
   });
   const cnscSkus = [...warehouseStocksBySku.entries()].map(([id, warehouse_stocks]) => ({ id, warehouse_stocks }));
+  const savedColorKeys = state.listingCopySavedColorKeys || new Set();
+  const newColorsMissingImage = (state.editingListingCopyColors || []).filter((color) => (
+    !savedColorKeys.has(String(color || "").trim().toLowerCase())
+    && !listingCopyVariantImageFile(color)
+    && !(state.editingListingCopyVariantUploads || {})[color]?.id
+  ));
+  if (newColorsMissingImage.length) {
+    throw new Error(`追加颜色 ${newColorsMissingImage.join("、")} 还没有选择颜色图`);
+  }
   const payload = {
     title: $("listing-copy-title").value.trim(),
     description: $("listing-copy-description").value.trim(),
@@ -12930,6 +13300,13 @@ function collectListingCopyPayload() {
     description_profile_version_id: $("listing-copy-description-profile").value,
     product_images: [...state.editingListingCopyImages],
     main_image: state.editingListingCopyImages[0] || "",
+    recognized_colors: [...(state.editingListingCopyColors || [])],
+    variant_image_map: { ...(state.editingListingCopyVariantMap || {}) },
+    variant_image_uploads: Object.fromEntries(
+      Object.entries(state.editingListingCopyVariantUploads || {})
+        .map(([color, upload]) => [color, upload?.id || ""])
+        .filter(([, uploadId]) => uploadId)
+    ),
     stock: $("listing-copy-stock").value,
     weight_kg: $("listing-copy-weight-kg").value,
     package_length_cm: $("listing-copy-package-length-cm").value,
@@ -13161,12 +13538,16 @@ async function copySelectedBaseProductToTemplates() {
       .join("；");
     if (detail) message += ` 待补全：${detail}（请在「检查店铺刊登副本」里补齐）。`;
   }
+  const translationFailedCount = createdCopies.filter((copy) => String(copy?.title_translation_status || "") === "failed").length;
+  const missingColorCopyCount = createdCopies.filter((copy) => Array.isArray(copy?.append_color_missing_images) && copy.append_color_missing_images.length).length;
+  if (translationFailedCount) message += ` 其中 ${translationFailedCount} 个标题翻译失败，已保留原标题（请在副本里查看原因或手动修改）。`;
+  if (missingColorCopyCount) message += ` 其中 ${missingColorCopyCount} 个追加颜色未识别到图片（请在副本里补图或重新复制）。`;
   if (errorCount && Array.isArray(data.errors)) {
     const reasons = data.errors.map((item) => item.reason).filter(Boolean).join("、");
     if (reasons) message += ` 失败原因：${reasons}。`;
   }
   result.textContent = message;
-  showOperationFeedback(message, errorCount ? "error" : (withIssues.length ? "warning" : "success"));
+  showOperationFeedback(message, errorCount ? "error" : ((withIssues.length || translationFailedCount || missingColorCopyCount) ? "warning" : "success"));
   await Promise.all([loadBaseProducts(), loadStoreListingCopies()]);
   showView("automation", "copies");
   showAutomationPanel("copies");
@@ -14483,6 +14864,14 @@ document.addEventListener("click", async (event) => {
     toggleStoreTemplateZeroStockColor(zeroStockColorChip.dataset.zeroStockColor || "");
     return;
   }
+  const transferColorChip = target.closest("[data-transfer-color-field]");
+  if (transferColorChip instanceof HTMLElement) {
+    toggleStoreTemplateTransferColor(
+      transferColorChip.dataset.transferColorField || "",
+      transferColorChip.dataset.transferColor || ""
+    );
+    return;
+  }
   const quickColorChip = target.closest("[data-quick-color]");
   if (quickColorChip) addBaseColorWithName(quickColorChip.dataset.quickColor || "");
   if (target.closest("[data-quick-color-select-all]")) addBaseColorsWithNames(BASE_QUICK_COLORS.map((entry) => entry.name));
@@ -14711,6 +15100,41 @@ document.addEventListener("click", async (event) => {
   const deleteStoreTemplateButton = target.closest("[data-delete-store-template]");
   if (deleteStoreTemplateButton instanceof HTMLElement) {
     await deleteStoreTemplate(deleteStoreTemplateButton.dataset.deleteStoreTemplate || "").catch((error) => operationError(error, "删除店铺模板失败"));
+  }
+  if (target.id === "listing-copy-add-color-btn") {
+    addListingCopyColor();
+    return;
+  }
+  const copyColorUploadTrigger = target.closest("[data-listing-copy-color-upload-trigger]");
+  if (copyColorUploadTrigger instanceof HTMLElement) {
+    const row = copyColorUploadTrigger.closest("[data-listing-copy-color-row]");
+    row?.querySelector("input[data-listing-copy-color-upload]")?.click();
+    return;
+  }
+  const copyColorRemoveNew = target.closest("[data-listing-copy-remove-new-color]");
+  if (copyColorRemoveNew instanceof HTMLElement) {
+    const color = copyColorRemoveNew.dataset.listingCopyRemoveNewColor || "";
+    const key = color.trim().toLowerCase();
+    if (color && !(state.listingCopySavedColorKeys || new Set()).has(key)) {
+      state.editingListingCopyColors = (state.editingListingCopyColors || []).filter((item) => String(item || "").trim().toLowerCase() !== key);
+      setListingCopyVariantImageFile(color, "");
+      if (state.editingListingCopyVariantUploads) delete state.editingListingCopyVariantUploads[color];
+      renderListingCopyColorImages();
+    }
+    return;
+  }
+  const copyColorPickTrigger = target.closest("[data-listing-copy-color-pick]");
+  if (copyColorPickTrigger instanceof HTMLElement) {
+    const color = copyColorPickTrigger.dataset.listingCopyColorPick || "";
+    if (state.listingCopyColorPickerColor === color) closeListingCopyColorImagePicker();
+    else openListingCopyColorImagePicker(color);
+    return;
+  }
+  const copyColorPickOption = target.closest("#listing-copy-color-image-picker-popup [data-listing-copy-color-pick-name]");
+  if (copyColorPickOption instanceof HTMLElement) {
+    const color = state.listingCopyColorPickerColor || "";
+    selectListingCopyColorImage(color, copyColorPickOption.dataset.listingCopyColorPickName || "");
+    return;
   }
   if (target.id === "listing-copy-save") await saveListingCopy().then(() => showOperationFeedback("刊登副本已保存", "success")).catch((error) => operationError(error, "保存刊登副本失败"));
   if (target.id === "listing-copy-description-retry") await retryListingCopyDescription().catch((error) => operationError(error, "重新生成描述失败"));
@@ -15102,6 +15526,13 @@ document.addEventListener("change", (event) => {
     createBaseProductFromLocalFiles(picked).catch((error) => operationError(error, "从本地创建基础商品失败"));
     return;
   }
+  if (target.dataset.listingCopyColorUpload && target.files?.[0]) {
+    const color = target.dataset.listingCopyColorUpload;
+    const file = target.files[0];
+    target.value = "";
+    uploadListingCopyColorImage(color, file).catch((error) => operationError(error, "上传颜色图失败"));
+    return;
+  }
   if (target.id === "listing-copy-size-chart-upload" && target.files?.[0]) {
     showListingCopyUploadFileName("size_chart", target.files[0]);
     uploadListingCopySizeChart(target.files[0]).catch((error) => operationError(error, "上传尺码图失败"));
@@ -15207,6 +15638,10 @@ document.addEventListener("input", (event) => {
   }
   if (target instanceof HTMLInputElement && target.id === "store-template-zero-stock-colors") {
     renderStoreTemplateZeroStockColors();
+    return;
+  }
+  if (target instanceof HTMLInputElement && STORE_TEMPLATE_TRANSFER_COLOR_FIELDS.includes(target.id)) {
+    renderStoreTemplateTransferColorQuick();
     return;
   }
   if (target instanceof HTMLInputElement && target.id === "store-template-default-site-discount-percent") {

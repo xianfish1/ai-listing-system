@@ -34,6 +34,13 @@ IMAGE_KINDS: dict[str, dict[str, Any]] = {
         # 操作员自上传的商品图来自手机相册/微信，往往比尺码图大一圈。
         "max_bytes": 10 * 1024 * 1024,
     },
+    # 副本编辑器「颜色图」：按颜色替换/追加的变体图（只挂在本副本，不改基础商品）。
+    "copy_color_image": {
+        "directory": "copy-color-images",
+        "preview_url": "/api/uploads/copy-color-image/{asset_id}",
+        "default_stem": "color-image",
+        "max_bytes": 10 * 1024 * 1024,
+    },
     # 店铺模板「固定产品图（可选）」：商品图少时补在产品图尾部的几张图。
     "template_product_image": {
         "directory": "template-product-images",

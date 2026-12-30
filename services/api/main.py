@@ -24,7 +24,7 @@ from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from services.api import asset_thumbnails, disk_cleanup, excel_import_tasks, github_updates, keyword_workbench, network_access, project_plan, settings, storage, title_selection, title_skill_presets
+from services.api import asset_thumbnails, copy_assistance, disk_cleanup, excel_import_tasks, github_updates, keyword_workbench, network_access, project_plan, settings, storage, title_selection, title_skill_presets
 from services.api.subprocess_utils import no_console_window_kwargs
 from services.api.runtime_configuration import (
     worker_idle_shutdown_seconds,
@@ -3326,6 +3326,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json({"items": storage.list_store_templates(account_id=(query.get("account_id") or [""])[0])})
             return
 
+
         if path == "/api/dashboard":
             self._json(build_dashboard(storage.load_store(), now=datetime.now(timezone.utc).isoformat()))
             return
@@ -3562,6 +3563,29 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "Default SKU image not found")
                 return
             file_path, content_type = resolved
+            self._send_file_bytes(file_path, content_type)
+            return
+
+        if path.startswith("/api/uploads/copy-color-image/"):
+            # 副本编辑器颜色图缩略图（?w= 只取预览小图）。
+            image_id = path.rsplit("/", 1)[-1]
+            resolved = resolve_image_upload(
+                image_id, storage_dir=settings.STORAGE_DIR, kind="copy_color_image"
+            )
+            if not resolved:
+                self.send_error(404, "Copy color image not found")
+                return
+            file_path, content_type = resolved
+            raw_edge = str((query.get("w") or [""])[0]).strip()
+            if raw_edge:
+                thumb_path = asset_thumbnails.ensure_thumbnail(
+                    file_path,
+                    asset_thumbnails.normalize_edge(raw_edge),
+                    key=f"copy-color-image-{image_id}",
+                )
+                if thumb_path is not None:
+                    self._send_file_bytes(thumb_path, "image/jpeg")
+                    return
             self._send_file_bytes(file_path, content_type)
             return
 
@@ -4498,6 +4522,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc), "code": exc.code}, status=422)
             return
 
+        if path == "/api/uploads/copy-color-image":
+            # 副本编辑器「颜色图」上传：返回 upload id，保存副本时绑定到具体颜色。
+            try:
+                self._json(
+                    save_image_upload(
+                        payload, storage_dir=settings.STORAGE_DIR, kind="copy_color_image"
+                    ),
+                    status=201,
+                )
+            except SizeChartUploadError as exc:
+                self._json({"error": str(exc), "code": exc.code}, status=422)
+            return
+
         if path == "/api/uploads/template-product-image":
             # 店铺模板「固定产品图（可选）」：商品图少时补在产品图尾部。
             try:
@@ -5036,16 +5073,35 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/store-listing-copies/from-base":
             # Batch copy: base_product_ids (array) takes precedence for the multi
             # product UI; the legacy single base_product_id stays supported.
+            # AI 辅助（追加颜色图片识别 + 泰国站标题翻译）同步准备但不占用存储锁，
+            # 失败不阻止建副本（副本上保留原标题/缺图警告）。
             base_product_ids = payload.get("base_product_ids")
+            template_ids = payload.get("template_ids") or []
+            if isinstance(template_ids, str):
+                template_ids = [item.strip() for item in template_ids.split(",") if item.strip()]
+            if isinstance(base_product_ids, list) and base_product_ids:
+                requested_bases = [str(item or "").strip() for item in base_product_ids if str(item or "").strip()]
+                single_base_id = ""
+            else:
+                single_base_id = str(payload.get("base_product_id") or "").strip()
+                requested_bases = [single_base_id] if single_base_id else []
+            prepared = {}
+            if requested_bases and template_ids:
+                try:
+                    prepared = copy_assistance.prepare_copy_assistance(requested_bases, template_ids)
+                except Exception:  # noqa: BLE001 - AI 辅助是 best-effort，不阻断复制
+                    prepared = {}
             if isinstance(base_product_ids, list) and base_product_ids:
                 result = storage.copy_base_products_to_store_templates(
                     base_product_ids,
-                    payload.get("template_ids") or [],
+                    template_ids,
+                    prepared=prepared,
                 )
             else:
                 result = storage.copy_base_product_to_store_templates(
                     payload.get("base_product_id") or "",
-                    payload.get("template_ids") or [],
+                    template_ids,
+                    prepared=prepared,
                 )
             self._json(result, status=201)
             return

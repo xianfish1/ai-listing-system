@@ -32,9 +32,40 @@ TITLE_MAX_CHARS_BY_COUNTRY: dict[str, int] = {
 }
 DEFAULT_TITLE_MAX_CHARS = 120
 
+# 站点默认商品标题语言；目前只接了泰国站（复制到泰国店铺模板时自动翻泰语）。
+TITLE_LANGUAGE_BY_COUNTRY: dict[str, str] = {
+    "TH": "th",
+}
+LANGUAGE_LABELS: dict[str, str] = {
+    "th": "泰语",
+}
+
 
 def normalize_country(value: Any) -> str:
     return str(value or "").strip().upper()
+
+
+def title_language_for_country(country: Any) -> str:
+    return TITLE_LANGUAGE_BY_COUNTRY.get(normalize_country(country), "")
+
+
+def title_language_for_template(template: Any) -> str:
+    """模板对应的标题语言：先看目标站点（CNSC 全部站点同语言才翻），否则看模板国家。"""
+
+    if not isinstance(template, dict):
+        return ""
+    site_codes: list[str] = []
+    for site in template.get("target_site_stores") or []:
+        code = (site.get("site_code") or site.get("country")) if isinstance(site, dict) else site
+        code = normalize_country(code)
+        if code:
+            site_codes.append(code)
+    if site_codes:
+        languages = {title_language_for_country(code) for code in site_codes}
+        if len(languages) == 1:
+            return next(iter(languages))
+        return ""
+    return title_language_for_country(template.get("country"))
 
 
 def currency_for_country(country: Any, fallback: str = "") -> str:

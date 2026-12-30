@@ -8209,3 +8209,59 @@ button.mini {
 }
 
 .zero-stock-quick .color-quick-chip.is-zeroing .color-quick-check { color: var(--red); }
+
+/* 搬运设置（保留/追加/排除颜色）颜色卡多选：复用零库存快捷色块样式 */
+.transfer-color-quick { margin-top: 4px; }
+.transfer-color-quick .color-quick-chip.is-selected {
+  border-color: var(--indigo);
+  border-style: solid;
+  background: var(--indigo-soft);
+  color: var(--indigo-ink);
+  opacity: 1;
+  cursor: pointer;
+}
+
+
+/* 检查店铺刊登副本：颜色图编辑/追加 */
+.listing-copy-color-image-map { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.listing-copy-color-row {
+  display: grid;
+  grid-template-columns: minmax(92px, 1fr) 52px minmax(0, 1.6fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--panel);
+}
+.listing-copy-color-row img,
+.listing-copy-color-row .variant-image-empty { width: 52px; height: 52px; border-radius: 7px; background: #eef1f5; object-fit: cover; }
+.listing-copy-color-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.listing-copy-color-row .variant-image-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.listing-copy-color-row .variant-image-trigger:hover { border-color: var(--indigo); }
+.listing-copy-color-row .variant-image-trigger.is-empty { color: var(--muted); }
+.listing-copy-color-row .variant-image-trigger-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listing-copy-color-row .variant-image-trigger-caret { flex: 0 0 auto; width: 0; height: 0; border-top: 5px solid var(--muted); border-right: 4px solid transparent; border-left: 4px solid transparent; }
+.listing-copy-color-add { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.listing-copy-color-add input { width: min(260px, 100%); }
+.listing-copy-color-add .muted { min-width: 0; }
+
+/* 复制 AI 辅助提示（标题翻译失败 / 追加颜色未识别到图片） */
+.copy-assist-warning { margin: 6px 0 0; padding: 7px 10px; border: 1px solid #f0b429; border-radius: 7px; background: #fffdf5; color: #92400e; font-size: 12px; line-height: 1.5; }
+.copy-assist-chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #fff4d6; color: #92400e; font-size: 12px; font-weight: 600; white-space: nowrap; vertical-align: middle; }

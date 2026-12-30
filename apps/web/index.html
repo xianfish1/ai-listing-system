@@ -9,7 +9,7 @@
     <link rel="preload" href="/fonts/inter-400-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/inter-500-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts.css?v=self-hosted-v1" />
-    <link rel="stylesheet" href="/styles.css?v=store-template-fixed-product-images-v1&feature=store-promotion-recollect-v1&feature=category-cascader-v1&feature=desc-profile-base-detail-v2&feature=base-product-multiselect-v1&feature=base-product-stage-v1&feature=local-import-queue-v1&feature=nas-import-queue-retry-v1&feature=copy-editor-errors-v1&feature=job-generation-feedback-v1&feature=fill-missing-attributes-v1&feature=multi-select-custom-value-v1&feature=copy-template-mode-cards-v1&feature=jobs-time-buckets-v1&feature=jobs-collapsed-by-default-v1&feature=ai-color-connection-v1&feature=size-chart-local-image-v1&feature=refresh-position-v1&feature=refresh-inline-v1&feature=jobs-sku-thumb-v1&feature=size-chart-last-image-v1&feature=switch-line-v1&feature=watermark-redesign-v1&feature=mabang-account-list-v1&feature=worker-per-account-v1&feature=mabang-account-ui-v4&feature=import-headed-window-v1&feature=base-color-follow-images-v1&feature=store-template-account-v1&feature=base-product-rerecognize-v1&feature=github-updates-v1&feature=category-cascader-v1&feature=skills-management-v1&feature=title-workbench-v1&feature=base-batch-cost-v1&feature=retry-title-skill-v1&feature=variant-image-thumb-picker-v2&feature=title-ai-suggest-v2&feature=update-reminder-v2&feature=base-product-audience-v1&feature=cnsc-3pf-mode-v1&feature=excel-import-v2&feature=store-template-site-isolation-v1&feature=template-custom-option-id-guard-v1&feature=store-template-fixed-product-images-v1&feature=base-product-sku-search-v10&feature=promotion-expiry-badges-v1&feature=base-product-audience-chips-men-women-v1&feature=product-images-autofill-v1" />
+    <link rel="stylesheet" href="/styles.css?v=store-template-fixed-product-images-v1&feature=store-promotion-recollect-v1&feature=category-cascader-v1&feature=desc-profile-base-detail-v2&feature=base-product-multiselect-v1&feature=base-product-stage-v1&feature=local-import-queue-v1&feature=nas-import-queue-retry-v1&feature=copy-editor-errors-v1&feature=job-generation-feedback-v1&feature=fill-missing-attributes-v1&feature=multi-select-custom-value-v1&feature=copy-template-mode-cards-v1&feature=jobs-time-buckets-v1&feature=jobs-collapsed-by-default-v1&feature=ai-color-connection-v1&feature=size-chart-local-image-v1&feature=refresh-position-v1&feature=refresh-inline-v1&feature=jobs-sku-thumb-v1&feature=size-chart-last-image-v1&feature=switch-line-v1&feature=watermark-redesign-v1&feature=mabang-account-list-v1&feature=worker-per-account-v1&feature=mabang-account-ui-v4&feature=import-headed-window-v1&feature=base-color-follow-images-v1&feature=store-template-account-v1&feature=base-product-rerecognize-v1&feature=github-updates-v1&feature=category-cascader-v1&feature=skills-management-v1&feature=title-workbench-v1&feature=base-batch-cost-v1&feature=retry-title-skill-v1&feature=variant-image-thumb-picker-v2&feature=title-ai-suggest-v2&feature=update-reminder-v2&feature=base-product-audience-v1&feature=cnsc-3pf-mode-v1&feature=excel-import-v2&feature=store-template-site-isolation-v1&feature=template-custom-option-id-guard-v1&feature=store-template-fixed-product-images-v1&feature=base-product-sku-search-v10&feature=promotion-expiry-badges-v1&feature=base-product-audience-chips-men-women-v1&feature=product-images-autofill-v1&feature=store-template-transfer-settings-v1&feature=transfer-color-chips-v2&feature=copy-color-image-editor-v1" />
     <link rel="stylesheet" href="/title-workbench.css?v=2" />
   </head>
   <body>
@@ -399,6 +399,24 @@
             </section>
 
             <section class="store-template-section" data-template-section="template-variants">
+              <div class="template-section-head"><h3>搬运设置</h3><p>复制到店铺模板时生效：保留颜色留空＝保留商品全部原色，填写则只保留列出的颜色；追加颜色按顺序加在保留结果之后；排除颜色最后移除（排除优先）。追加颜色的图片请直接加入商品图片，复制时自动用 AI 识别；泰国站点模板复制时自动把标题翻译成泰语。仅影响保存后新建的副本，已有副本不变。</p></div>
+              <div class="template-section-grid">
+                <label class="wide">保留颜色
+                  <input id="store-template-keep-colors" placeholder="留空＝保留全部原色；也可以点下面的颜色卡选择" />
+                  <div id="store-template-keep-colors-quick" class="zero-stock-quick transfer-color-quick" aria-label="保留颜色快捷选择"></div>
+                  <small class="muted">留空保留商品全部原色；点颜色卡或手工填写后只保留列出的颜色（支持中英文色名，如 黑色 与 Black 视为同一色）。</small>
+                </label>
+                <label class="wide">追加颜色
+                  <input id="store-template-append-colors" placeholder="例如 黄色,橙色,灰色；也可以点下面的颜色卡选择" />
+                  <div id="store-template-append-colors-quick" class="zero-stock-quick transfer-color-quick" aria-label="追加颜色快捷选择"></div>
+                  <small class="muted">常用追加色：Yellow（黄色）/ Orange（橙色）/ Gray（灰色）/ Beige / Navy / Khaki / Wine / LightBlue / DarkGreen。把对应颜色图直接加入商品图片（上传或从素材选择），复制时自动用 AI 识别并绑定；没有识别到图片会在副本上提示。</small>
+                </label>
+                <label class="wide">排除颜色
+                  <input id="store-template-exclude-colors" placeholder="排除会在保留+追加之后生效；也可以点下面的颜色卡选择" />
+                  <div id="store-template-exclude-colors-quick" class="zero-stock-quick transfer-color-quick" aria-label="排除颜色快捷选择"></div>
+                  <small class="muted">从最终颜色里排除这些颜色（优先级高于保留和追加），例如点 Black / White 即可同时排除。</small>
+                </label>
+              </div>
               <div class="template-section-head"><h3>规格与 SKU</h3><p>勾选所需尺码；可为单独尺码设置不同原价和六折售价，留空＝自动换算（占位符显示自动值）。</p></div>
               <div class="template-section-grid">
                 <fieldset id="store-template-size-options" class="wide"><legend>尺码</legend></fieldset>
@@ -1459,7 +1477,6 @@
       </div>
 
       <div id="listing-copy-readiness-errors" class="readiness-errors"></div>
-
       <div class="listing-editor-content">
         <section id="listing-copy-basic-section" class="listing-editor-section">
           <h3>基本信息</h3>
@@ -1471,11 +1488,13 @@
                 <span class="listing-title-length-hint" id="listing-copy-title-hint"></span>
                 <button type="button" class="chip" id="listing-copy-title-trim" data-trim-listing-copy-title hidden>按词边界裁剪</button>
               </div>
+              <p id="listing-copy-title-translation-warning" class="copy-assist-warning" hidden></p>
             </div>
             <label>描述生成方案<select id="listing-copy-description-profile"><option value="">请选择描述生成方案</option></select></label>
             <label id="listing-copy-promotion-section">店铺促销活动<select id="listing-copy-promotion"><option value="">活动未配置</option></select></label>
             <label class="wide">商品描述<textarea id="listing-copy-description" rows="12"></textarea></label>
           </div>
+          <p id="listing-copy-append-color-warning" class="copy-assist-warning" hidden></p>
         </section>
 
         <section id="listing-copy-images-section" class="listing-editor-section">
@@ -1483,6 +1502,16 @@
           <div id="listing-copy-product-images" class="listing-copy-image-list"></div>
           <!-- 模板「固定产品图」只读提示：商品图之后补位，副本里改不了（要改去模板）。 -->
           <p id="listing-copy-fixed-product-images-hint" class="muted" hidden></p>
+        </section>
+
+        <section id="listing-copy-color-images-section" class="listing-editor-section">
+          <div class="listing-editor-section-head"><h3>颜色图</h3><span class="muted">每个颜色对应一张变体图；可更换已有颜色图，也可追加新颜色并选择/上传图片</span></div>
+          <div id="listing-copy-color-image-map" class="listing-copy-color-image-map"></div>
+          <div class="listing-copy-color-add">
+            <input id="listing-copy-add-color-input" placeholder="输入颜色名，例如 Yellow 或 黄色" />
+            <button id="listing-copy-add-color-btn" type="button" class="secondary-button mini">追加颜色</button>
+            <span id="listing-copy-color-image-hint" class="muted">保存副本后生效；自动化上传变体图使用这里的颜色图。</span>
+          </div>
         </section>
 
         <section id="listing-copy-size-chart-section" class="listing-editor-section">
@@ -1650,7 +1679,7 @@
 
     <script src="/local-folder-batch.js?v=title-file-import-v2"></script>
     <script src="/excel-import.js?v=excel-import-v2"></script>
-    <script src="/app.js?v=desc-image-width-labels-v1&feature=store-promotion-recollect-v1&feature=desc-profile-base-detail-v2&feature=base-product-multiselect-v1&feature=description-media-v1&feature=local-folder-batch-v1&feature=local-import-queue-v1&feature=import-scoped-assets-v1&feature=product-image-upload-v2&feature=category-custom-option-v1&feature=base-product-stage-v1&feature=desc-required-spec-rows-v1&feature=field-not-editable-v1&feature=job-requeue-in-place-v1&feature=retry-no-detail-dialog-v1&feature=description-tail-insert-v1&feature=loader-retry-v1&feature=template-sale-price-editable-v1&feature=size-chart-template-label-v1&feature=size-chart-local-image-v1&feature=size-chip-drag-order-v1&feature=size-price-editable-v1&feature=copy-list-new-only-v1&feature=automation-live-steps-v3&feature=local-import-queue-v1&feature=base-product-time-all-v1&feature=jobs-sku-thumb-v1&feature=size-chart-last-image-v1&feature=watermark-redesign-v1&feature=watermark-catalog-lazy-v1&feature=watermark-picker-click-v2&feature=watermark-company-wide-v1&feature=promotion-unresolved-wording-v1&feature=promotion-auto-open-store-v1&feature=custom-option-wording-v1&feature=promotion-expiry-badges-v1&feature=mabang-account-list-v1&feature=worker-per-account-v1&feature=mabang-account-ui-v4&feature=import-headed-window-v1&feature=base-color-follow-images-v1&feature=page-import-worker-standby-v2&feature=store-template-duplicate-v1&feature=store-template-account-v1&feature=hide-fill-missing-batch-v1&feature=base-product-rerecognize-v1&feature=category-quick-template-values-v1&feature=github-updates-v1&feature=cross-border-mode-v1&feature=stale-select-text-fallback-v1&feature=cnsc-price-section-hide-v1&feature=color-quick-pick-v1&feature=color-quick-select-all-v1&feature=color-dropdown-live-refresh-v1&feature=skills-management-v1&feature=title-workbench-v1&feature=quick-template-reliable-v1&feature=base-common-sizes-v1&feature=base-batch-cost-v1&feature=retry-title-skill-v1&feature=variant-image-thumb-picker-v2&feature=description-image-width-log-v1&feature=description-image-width-fix-v1&feature=local-import-duplicate-guard-v1&feature=base-save-queue-v1&feature=base-selection-clear-on-nav-v2&feature=copy-batch-delete-v1&feature=copy-image-asset-root-v1&feature=title-ai-suggest-v2&feature=title-audience-detect-v1&feature=update-reminder-v2&feature=media-step-status-v1&feature=base-product-audience-v1&feature=base-selection-clear-on-filter-v1&feature=base-product-filter-axes-v1&feature=local-import-transparent-skip-v1&feature=cnsc-3pf-mode-v1&feature=worker-heartbeat-v1&feature=cnsc-3pf-template-pricing-v3&feature=cnsc-3pf-import-preview-v1&feature=excel-import-v2&feature=store-template-category-persist-v1&feature=size-chart-template-keep-v1&feature=description-media-market-limit-v1&feature=category-profile-scope-v1&feature=default-sku-prefill-v1&feature=promotion-store-scope-v1&feature=color-pass-accuracy-v1&feature=store-template-site-isolation-v1&feature=template-custom-option-id-guard-v1&feature=api-action-recovery-v1&feature=store-template-fixed-title-v1&feature=store-template-fixed-product-images-v1&feature=base-product-sku-search-v10&feature=title-file-candidates-v1&feature=base-product-audience-chips-men-women-v1&feature=product-images-autofill-v1&feature=template-zero-stock-colors-v1"></script>
+    <script src="/app.js?v=desc-image-width-labels-v1&feature=store-promotion-recollect-v1&feature=desc-profile-base-detail-v2&feature=base-product-multiselect-v1&feature=description-media-v1&feature=local-folder-batch-v1&feature=local-import-queue-v1&feature=import-scoped-assets-v1&feature=product-image-upload-v2&feature=category-custom-option-v1&feature=base-product-stage-v1&feature=desc-required-spec-rows-v1&feature=field-not-editable-v1&feature=job-requeue-in-place-v1&feature=retry-no-detail-dialog-v1&feature=description-tail-insert-v1&feature=loader-retry-v1&feature=template-sale-price-editable-v1&feature=size-chart-template-label-v1&feature=size-chart-local-image-v1&feature=size-chip-drag-order-v1&feature=size-price-editable-v1&feature=copy-list-new-only-v1&feature=automation-live-steps-v3&feature=local-import-queue-v1&feature=base-product-time-all-v1&feature=jobs-sku-thumb-v1&feature=size-chart-last-image-v1&feature=watermark-redesign-v1&feature=watermark-catalog-lazy-v1&feature=watermark-picker-click-v2&feature=watermark-company-wide-v1&feature=promotion-unresolved-wording-v1&feature=promotion-auto-open-store-v1&feature=custom-option-wording-v1&feature=promotion-expiry-badges-v1&feature=mabang-account-list-v1&feature=worker-per-account-v1&feature=mabang-account-ui-v4&feature=import-headed-window-v1&feature=base-color-follow-images-v1&feature=page-import-worker-standby-v2&feature=store-template-duplicate-v1&feature=store-template-account-v1&feature=hide-fill-missing-batch-v1&feature=base-product-rerecognize-v1&feature=category-quick-template-values-v1&feature=github-updates-v1&feature=cross-border-mode-v1&feature=stale-select-text-fallback-v1&feature=cnsc-price-section-hide-v1&feature=color-quick-pick-v1&feature=color-quick-select-all-v1&feature=color-dropdown-live-refresh-v1&feature=skills-management-v1&feature=title-workbench-v1&feature=quick-template-reliable-v1&feature=base-common-sizes-v1&feature=base-batch-cost-v1&feature=retry-title-skill-v1&feature=variant-image-thumb-picker-v2&feature=description-image-width-log-v1&feature=description-image-width-fix-v1&feature=local-import-duplicate-guard-v1&feature=base-save-queue-v1&feature=base-selection-clear-on-nav-v2&feature=copy-batch-delete-v1&feature=copy-image-asset-root-v1&feature=title-ai-suggest-v2&feature=title-audience-detect-v1&feature=update-reminder-v2&feature=media-step-status-v1&feature=base-product-audience-v1&feature=base-selection-clear-on-filter-v1&feature=base-product-filter-axes-v1&feature=local-import-transparent-skip-v1&feature=cnsc-3pf-mode-v1&feature=worker-heartbeat-v1&feature=cnsc-3pf-template-pricing-v3&feature=cnsc-3pf-import-preview-v1&feature=excel-import-v2&feature=store-template-category-persist-v1&feature=size-chart-template-keep-v1&feature=description-media-market-limit-v1&feature=category-profile-scope-v1&feature=default-sku-prefill-v1&feature=promotion-store-scope-v1&feature=color-pass-accuracy-v1&feature=store-template-site-isolation-v1&feature=template-custom-option-id-guard-v1&feature=api-action-recovery-v1&feature=store-template-fixed-title-v1&feature=store-template-fixed-product-images-v1&feature=base-product-sku-search-v10&feature=title-file-candidates-v1&feature=base-product-audience-chips-men-women-v1&feature=product-images-autofill-v1&feature=template-zero-stock-colors-v1&feature=supplier-picker-v2&feature=store-template-transfer-settings-v1&feature=copy-assistance-warnings-v1&feature=transfer-color-chips-v2&feature=copy-color-image-editor-v1"></script>
     <script src="/title-workbench.js?v=7-children-20261102"></script>
   </body>
 </html>
