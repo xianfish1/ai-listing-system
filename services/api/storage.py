@@ -2546,11 +2546,19 @@ def _export_upload_blob(asset_id: Any, kind: str, *, file_name: str = "") -> dic
     }
 
 
-def export_store_templates(account_id: str = "") -> dict[str, Any]:
-    """导出店铺模板配置为可迁移 JSON（含模板里的本地上传图片 base64）。"""
+def export_store_templates(
+    account_id: str = "", template_ids: list[str] | None = None
+) -> dict[str, Any]:
+    """导出店铺模板配置为可迁移 JSON（含模板里的本地上传图片 base64）。
+
+    ``template_ids`` 非空时只导出指定的店铺模板（前端勾选两个店铺时用）。
+    """
 
     wanted_account = str(account_id or "").strip()
+    wanted_ids = {str(item or "").strip() for item in (template_ids or []) if str(item or "").strip()}
     templates = list_store_templates(account_id=wanted_account)
+    if wanted_ids:
+        templates = [item for item in templates if str(item.get("id") or "") in wanted_ids]
     entries: list[dict[str, Any]] = []
     for template in templates:
         exported = {

@@ -3325,7 +3325,14 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         if path == "/api/store-templates/export":
             account_id = (query.get("account_id") or [""])[0].strip()
-            payload = storage.export_store_templates(account_id=account_id)
+            selected_ids: list[str] = []
+            for raw_value in query.get("ids") or []:
+                selected_ids.extend(
+                    part.strip() for part in str(raw_value or "").split(",") if part.strip()
+                )
+            payload = storage.export_store_templates(
+                account_id=account_id, template_ids=selected_ids or None
+            )
             raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
             filename = f"ai-listing-store-templates-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.json"
             self.send_response(200)

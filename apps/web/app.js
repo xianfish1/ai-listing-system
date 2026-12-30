@@ -3219,13 +3219,49 @@ function storeTemplateExportFileName(disposition) {
   return match ? match[1] : "";
 }
 
-async function exportStoreTemplates() {
-  const result = $("store-template-list-result");
+function storeTemplatePickMeta(template, index) {
+  const storeName = String(template?.store_name || "未指定店铺");
+  const templateName = String(template?.template_name || "未命名模板");
+  const country = String(template?.country || "").toUpperCase();
+  const mode = template?.listing_mode === "cnsc_global"
+    ? "CNSC"
+    : (template?.listing_mode === "cnsc_3pf" ? "3PF" : "本土");
+  return `${storeName} · ${templateName}${country ? ` · ${country} ${mode}` : ` · ${mode}`}`;
+}
+
+function openStoreTemplateExportDialog() {
+  const templates = Array.isArray(state.storeTemplates) ? state.storeTemplates : [];
+  const result = $("store-template-export-result");
+  if (!templates.length) {
+    const pageResult = $("store-template-list-result");
+    if (pageResult) pageResult.textContent = "当前账号还没有店铺模板可导出。";
+    return;
+  }
+  const list = $("store-template-export-list");
+  if (list) {
+    list.innerHTML = templates.map((template) => `
+      <label class="store-template-pick-item">
+        <input type="checkbox" data-store-template-export-id="${escapeHtml(template.id || "")}" checked />
+        <span><strong>${escapeHtml(String(template.store_name || "未指定店铺"))} · ${escapeHtml(String(template.template_name || "未命名模板"))}</strong><small>${escapeHtml(storeTemplatePickMeta(template))}</small></span>
+      </label>
+    `).join("");
+  }
+  if (result) result.textContent = "";
+  $("store-template-export-dialog")?.showModal();
+}
+
+async function exportStoreTemplates(selectedIds = []) {
+  const result = $("store-template-export-result") || $("store-template-list-result");
   if (result) result.textContent = "正在导出店铺模板...";
   try {
     const accountId = currentStoreTemplateAccountId();
-    const url = `/api/store-templates/export${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ""}`;
-    const response = await fetch(url, { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (accountId) params.set("account_id", accountId);
+    for (const id of selectedIds || []) {
+      if (String(id || "").trim()) params.append("ids", String(id).trim());
+    }
+    const query = params.toString();
+    const response = await fetch(`/api/store-templates/export${query ? `?${query}` : ""}`, { cache: "no-store" });
     if (!response.ok) {
       let detail = "";
       try { detail = (await response.json()).error || ""; } catch (_) {}
@@ -3243,8 +3279,10 @@ async function exportStoreTemplates() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    const message = `已导出店铺模板文件：${fileName}`;
+    const message = `已导出 ${selectedIds.length || "全部"} 个店铺模板：${fileName}`;
     if (result) result.textContent = message;
+    const pageResult = $("store-template-list-result");
+    if (pageResult) pageResult.textContent = message;
     showOperationFeedback(message, "success");
   } catch (error) {
     if (result) result.textContent = `导出失败：${error?.message || error}`;
@@ -3252,8 +3290,49 @@ async function exportStoreTemplates() {
   }
 }
 
+async function confirmStoreTemplateExport() {
+  const selectedIds = [...document.querySelectorAll("[data-store-template-export-id]")]
+    .filter((input) => input.checked)
+    .map((input) => input.dataset.storeTemplateExportId || "")
+    .filter(Boolean);
+  if (!selectedIds.length) {
+    const result = $("store-template-export-result");
+    if (result) result.textContent = "请至少勾选一个要导出的店铺模板。";
+    return;
+  }
+  const button = $("confirm-store-template-export-btn");
+  if (button) button.disabled = true;
+  try {
+    await exportStoreTemplates(selectedIds);
+    $("store-template-export-dialog")?.close();
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderStoreTemplateImportDialog(pending) {
+  const entries = pending.entries || [];
+  const list = $("store-template-import-list");
+  const summary = $("store-template-import-summary");
+  if (summary) {
+    summary.textContent = `文件「${pending.fileName}」里共有 ${entries.length} 个店铺模板，勾选要导入的店铺（可只选其中几个）：`;
+  }
+  const result = $("store-template-import-dialog-result");
+  if (result) result.textContent = "";
+  if (list) {
+    list.innerHTML = entries.map((entry, index) => {
+      const template = entry?.template && typeof entry.template === "object" ? entry.template : entry;
+      return `
+        <label class="store-template-pick-item">
+          <input type="checkbox" data-store-template-import-index="${index}" checked />
+          <span><strong>${escapeHtml(String(template?.store_name || "未指定店铺"))} · ${escapeHtml(String(template?.template_name || "未命名模板"))}</strong><small>${escapeHtml(storeTemplatePickMeta(template, index))}</small></span>
+        </label>
+      `;
+    }).join("");
+  }
+}
+
 async function importStoreTemplatesFromFile(file) {
-  const result = $("store-template-list-result");
   if (!file) return;
   if (file.size > 50 * 1024 * 1024) throw new Error("导入文件不能超过 50 MB");
   let parsed;
@@ -3266,24 +3345,55 @@ async function importStoreTemplatesFromFile(file) {
     ? parsed
     : (Array.isArray(parsed?.templates) ? parsed.templates : []);
   if (!entries.length) throw new Error("导入文件里没有店铺模板");
-  if (result) result.textContent = `正在导入 ${entries.length} 个店铺模板...`;
-  const data = await api("/api/store-templates/import", {
-    method: "POST",
-    body: JSON.stringify({ data: parsed, account_id: currentStoreTemplateAccountId() }),
-  });
-  const created = Number(data.created_count || 0);
-  const errors = Array.isArray(data.errors) ? data.errors : [];
-  const parts = [`已导入 ${created} 个店铺模板`];
-  if (errors.length) {
-    const detail = errors.slice(0, 3)
-      .map((item) => `${item.template_name || "模板"}（${item.error || "导入失败"}）`)
-      .join("；");
-    parts.push(`失败 ${errors.length} 个${detail ? `：${detail}` : ""}`);
+  state.pendingStoreTemplateImport = { raw: parsed, entries, fileName: file.name || "导入文件.json" };
+  renderStoreTemplateImportDialog(state.pendingStoreTemplateImport);
+  $("store-template-import-dialog")?.showModal();
+}
+
+async function confirmStoreTemplateImport() {
+  const pending = state.pendingStoreTemplateImport;
+  const dialogResult = $("store-template-import-dialog-result");
+  if (!pending) return;
+  const selectedIndexes = [...document.querySelectorAll("[data-store-template-import-index]")]
+    .filter((input) => input.checked)
+    .map((input) => Number(input.dataset.storeTemplateImportIndex))
+    .filter((index) => Number.isInteger(index) && index >= 0 && index < pending.entries.length);
+  if (!selectedIndexes.length) {
+    if (dialogResult) dialogResult.textContent = "请至少勾选一个要导入的店铺模板。";
+    return;
   }
-  const message = `${parts.join("，")}。`;
-  if (result) result.textContent = message;
-  showOperationFeedback(message, errors.length ? (created ? "warning" : "error") : "success");
-  await Promise.all([loadStoreTemplates(), loadMabangStoreOptions().catch(() => {})]);
+  const selectedEntries = selectedIndexes.map((index) => pending.entries[index]);
+  const dataPayload = Array.isArray(pending.raw)
+    ? selectedEntries
+    : { ...pending.raw, templates: selectedEntries };
+  const button = $("confirm-store-template-import-btn");
+  if (button) button.disabled = true;
+  if (dialogResult) dialogResult.textContent = `正在导入 ${selectedEntries.length} 个店铺模板...`;
+  try {
+    const data = await api("/api/store-templates/import", {
+      method: "POST",
+      body: JSON.stringify({ data: dataPayload, account_id: currentStoreTemplateAccountId() }),
+    });
+    const created = Number(data.created_count || 0);
+    const errors = Array.isArray(data.errors) ? data.errors : [];
+    const parts = [`已导入 ${created} 个店铺模板`];
+    if (errors.length) {
+      const detail = errors.slice(0, 3)
+        .map((item) => `${item.template_name || "模板"}（${item.error || "导入失败"}）`)
+        .join("；");
+      parts.push(`失败 ${errors.length} 个${detail ? `：${detail}` : ""}`);
+    }
+    const message = `${parts.join("，")}。`;
+    const pageResult = $("store-template-list-result");
+    if (pageResult) pageResult.textContent = message;
+    if (dialogResult) dialogResult.textContent = message;
+    showOperationFeedback(message, errors.length ? (created ? "warning" : "error") : "success");
+    state.pendingStoreTemplateImport = null;
+    $("store-template-import-dialog")?.close();
+    await Promise.all([loadStoreTemplates(), loadMabangStoreOptions().catch(() => {})]);
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 async function loadStoreTemplates() {
@@ -14659,7 +14769,24 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.id === "export-store-templates-btn") {
-    await exportStoreTemplates().catch((error) => operationError(error, "导出店铺失败"));
+    openStoreTemplateExportDialog();
+    return;
+  }
+  if (target.id === "confirm-store-template-export-btn") {
+    await confirmStoreTemplateExport().catch((error) => operationError(error, "导出店铺失败"));
+    return;
+  }
+  if (target.id === "cancel-store-template-export-btn") {
+    $("store-template-export-dialog")?.close();
+    return;
+  }
+  if (target.id === "confirm-store-template-import-btn") {
+    await confirmStoreTemplateImport().catch((error) => operationError(error, "导入店铺失败"));
+    return;
+  }
+  if (target.id === "cancel-store-template-import-btn") {
+    state.pendingStoreTemplateImport = null;
+    $("store-template-import-dialog")?.close();
     return;
   }
   if (target.id === "save-settings-btn") await saveRuntimeSettings().catch((error) => operationError(error, "设置保存失败"));

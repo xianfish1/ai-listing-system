@@ -157,6 +157,35 @@ def test_import_restores_template_and_local_uploads_in_new_store(
     )
 
 
+def test_export_can_select_only_specified_templates() -> None:
+    first, _infos = _create_source_template()
+    second = storage.create_store_template(
+        {
+            "store_name": "PH B",
+            "mabang_store_id": "store-import-2",
+            "template_name": "Kids Tee",
+            "platform": "shopee",
+            "country": "PH",
+            "product_line": "POD Kids T-Shirt",
+            "normal_price": 90,
+            "sale_price": 54,
+            "sizes": ["S"],
+            "stock": 10,
+            "weight_kg": 0.2,
+            "package_length_cm": 20,
+            "package_width_cm": 15,
+            "package_height_cm": 2,
+            "listing_mode": "site",
+        }
+    )
+    selected = storage.export_store_templates(template_ids=[second["id"]])
+    assert selected["template_count"] == 1
+    assert selected["templates"][0]["source_template_id"] == second["id"]
+    assert selected["templates"][0]["template"]["template_name"] == "Kids Tee"
+    both = storage.export_store_templates(template_ids=[first["id"], second["id"]])
+    assert both["template_count"] == 2
+
+
 def test_import_does_not_overwrite_same_name_template_and_suffixes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -259,8 +288,19 @@ def test_store_template_import_export_ui_contract() -> None:
     assert 'id="export-store-templates-btn"' in html
     assert 'id="store-template-import-file"' in html
     assert "导入店铺" in html and "导出店铺" in html
+    assert 'id="store-template-export-dialog"' in html
+    assert 'id="store-template-export-list"' in html
+    assert 'id="confirm-store-template-export-btn"' in html
+    assert 'id="store-template-import-dialog"' in html
+    assert 'id="store-template-import-list"' in html
+    assert 'id="confirm-store-template-import-btn"' in html
     assert "exportStoreTemplates" in script
+    assert "openStoreTemplateExportDialog" in script
+    assert "confirmStoreTemplateExport" in script
     assert "importStoreTemplatesFromFile" in script
+    assert "confirmStoreTemplateImport" in script
+    assert "data-store-template-export-id" in script
+    assert "data-store-template-import-index" in script
     assert "/api/store-templates/export" in script
     assert "/api/store-templates/import" in script
-    assert "store-template-import-export-v1" in html
+    assert "store-template-import-export-select-v1" in html
