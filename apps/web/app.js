@@ -8004,9 +8004,6 @@ function appendListingCopyRow(tbody, copy, jobs) {
       ? "描述待生成"
       : LISTING_COPY_STATUS_LABELS[copy.status] || copy.status || "";
   const assistChips = [];
-  if (String(copy.title_translation_status || "") === "failed") {
-    assistChips.push(`<span class="copy-assist-chip" title="${escapeHtml(copy.title_translation_error || "标题翻译失败，已保留原标题")}">标题翻译失败</span>`);
-  }
   const missingAppendColors = Array.isArray(copy.append_color_missing_images) ? copy.append_color_missing_images : [];
   if (missingAppendColors.length) {
     assistChips.push(`<span class="copy-assist-chip" title="${escapeHtml(`追加颜色未识别到图片：${missingAppendColors.join("、")}${copy.append_color_recognition_error ? `（${copy.append_color_recognition_error}）` : ""}`)}">追加颜色缺图</span>`);
@@ -12311,16 +12308,6 @@ function renderListingCopyEditor(copy) {
   $("listing-copy-editor-meta").textContent = [modeText, copy.store_name, copy.main_sku || copy.group_id, copy.marketplace_category_path].filter(Boolean).join(" · ");
   $("listing-copy-title").value = copy.listing_title || copy.title || "";
   updateListingCopyTitleHint();
-  const titleTranslationWarning = $("listing-copy-title-translation-warning");
-  if (titleTranslationWarning) {
-    if (String(copy.title_translation_status || "") === "failed") {
-      titleTranslationWarning.hidden = false;
-      titleTranslationWarning.textContent = `标题翻译失败，已保留原标题${copy.title_translation_error ? `：${copy.title_translation_error}` : ""}`;
-    } else {
-      titleTranslationWarning.hidden = true;
-      titleTranslationWarning.textContent = "";
-    }
-  }
   const appendColorWarning = $("listing-copy-append-color-warning");
   if (appendColorWarning) {
     const missingColors = Array.isArray(copy.append_color_missing_images) ? copy.append_color_missing_images : [];
@@ -13722,16 +13709,14 @@ async function copySelectedBaseProductToTemplates() {
       .join("；");
     if (detail) message += ` 待补全：${detail}（请在「检查店铺刊登副本」里补齐）。`;
   }
-  const translationFailedCount = createdCopies.filter((copy) => String(copy?.title_translation_status || "") === "failed").length;
   const missingColorCopyCount = createdCopies.filter((copy) => Array.isArray(copy?.append_color_missing_images) && copy.append_color_missing_images.length).length;
-  if (translationFailedCount) message += ` 其中 ${translationFailedCount} 个标题翻译失败，已保留原标题（请在副本里查看原因或手动修改）。`;
   if (missingColorCopyCount) message += ` 其中 ${missingColorCopyCount} 个追加颜色未识别到图片（请在副本里补图或重新复制）。`;
   if (errorCount && Array.isArray(data.errors)) {
     const reasons = data.errors.map((item) => item.reason).filter(Boolean).join("、");
     if (reasons) message += ` 失败原因：${reasons}。`;
   }
   result.textContent = message;
-  showOperationFeedback(message, errorCount ? "error" : ((withIssues.length || translationFailedCount || missingColorCopyCount) ? "warning" : "success"));
+  showOperationFeedback(message, errorCount ? "error" : ((withIssues.length || missingColorCopyCount) ? "warning" : "success"));
   await Promise.all([loadBaseProducts(), loadStoreListingCopies()]);
   showView("automation", "copies");
   showAutomationPanel("copies");

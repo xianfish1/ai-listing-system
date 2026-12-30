@@ -8268,6 +8268,6 @@ button.mini {
 .store-template-pick-item { display: flex; align-items: flex-start; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); cursor: pointer; }
 .store-template-pick-item small { display: block; color: var(--muted); margin-top: 2px; }
 
-/* 复制 AI 辅助提示（标题翻译失败 / 追加颜色未识别到图片） */
+/* 复制 AI 辅助提示（追加颜色未识别到图片） */
 .copy-assist-warning { margin: 6px 0 0; padding: 7px 10px; border: 1px solid #f0b429; border-radius: 7px; background: #fffdf5; color: #92400e; font-size: 12px; line-height: 1.5; }
 .copy-assist-chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #fff4d6; color: #92400e; font-size: 12px; font-weight: 600; white-space: nowrap; vertical-align: middle; }

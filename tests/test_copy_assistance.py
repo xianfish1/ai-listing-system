@@ -1,4 +1,4 @@
-"""复制到店铺模板的 AI 辅助：追加颜色图片识别 + 泰国站标题翻译。"""
+"""复制到店铺模板的 AI 辅助：追加颜色图片识别（标题翻译已关闭）。"""
 from __future__ import annotations
 
 import base64
@@ -266,48 +266,6 @@ def test_excluded_append_color_is_not_recognized_or_added(
     assert gateway.requests == []
 
 
-def test_thai_template_translates_title_synchronously(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    base = _make_base(tmp_path)
-    template = _make_template(country="TH")
-    gateway = _FakeGateway(thai_title=THAI_TITLE)
-    _use_ai(monkeypatch, gateway)
-
-    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
-    entry = prepared[(base["id"], template["id"])]
-    assert entry["title_language"] == "th"
-    assert entry["title_translation_status"] == "translated"
-    result = storage.copy_base_product_to_store_templates(
-        base["id"], [template["id"]], prepared=prepared
-    )
-    copy = result["created"][0]
-    assert copy["listing_title"] == THAI_TITLE
-    assert copy["original_title"] == "Kids Cotton T-Shirt"
-    assert copy["title_language"] == "th"
-    assert copy["title_translation_status"] == "translated"
-    assert copy["title_translation_error"] == ""
-    assert gateway.translation_calls == 1
-
-
-def test_translation_uses_reasoning_safe_tokens_and_retries_empty_reply(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = _make_base(tmp_path)
-    template = _make_template(country="TH")
-    gateway = _FakeGateway(thai_title=THAI_TITLE, empty_translation_attempts=1)
-    _use_ai(monkeypatch, gateway)
-
-    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
-    entry = prepared[(base["id"], template["id"])]
-    assert entry["title_translation_status"] == "translated"
-    assert entry["translated_title"] == THAI_TITLE
-    translation_requests = [
-        req for req in gateway.requests if "Shopee Thailand listing editor" in req.system
-    ]
-    assert len(translation_requests) == 2
-    assert all(req.max_tokens >= 4096 for req in translation_requests)
-    assert "上一次没有返回文本内容" in translation_requests[1].user
-
-
 def test_color_recognition_uses_reasoning_safe_tokens_and_retries_empty_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -329,7 +287,60 @@ def test_color_recognition_uses_reasoning_safe_tokens_and_retries_empty_reply(
     assert all(req.max_tokens >= 8192 for req in color_requests)
 
 
-def test_non_thai_template_does_not_call_ai(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prepare_without_append_colors_avoids_full_store_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _make_base(tmp_path)
+    template = _make_template(country="PH")
+    gateway = _FakeGateway()
+    _use_ai(monkeypatch, gateway)
+    monkeypatch.setattr(storage, "load_store", lambda: (_ for _ in ()).throw(AssertionError("不应整库解析")))
+    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
+    assert prepared == {}
+    assert gateway.requests == []
+
+
+def test_color_recognition_result_is_cached_for_repeat_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _make_base(tmp_path)
+    _upload_extra(base["id"])
+    template = _make_template(append_colors=["Yellow"])
+    gateway = _FakeGateway(color_matches=[{"index": 1, "color": "Yellow", "confidence": "high"}])
+    _use_ai(monkeypatch, gateway)
+    first = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
+    first_calls = len(gateway.requests)
+    second = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
+    assert len(gateway.requests) == first_calls
+    assert first == second
+    assert second[(base["id"], template["id"])]["append_color_images"]["Yellow"]["file_name"] == "IMG_yellow.png"
+
+
+def test_title_translation_is_disabled_for_all_templates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _make_base(tmp_path)
+    template = _make_template(country="TH")
+    gateway = _FakeGateway(thai_title=THAI_TITLE)
+    _use_ai(monkeypatch, gateway)
+
+    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
+    assert prepared == {}
+    result = storage.copy_base_product_to_store_templates(
+        base["id"], [template["id"]], prepared=prepared
+    )
+    copy = result["created"][0]
+    assert copy["listing_title"] == "Kids Cotton T-Shirt"
+    assert copy["original_title"] == "Kids Cotton T-Shirt"
+    assert copy["title_language"] == ""
+    assert copy["title_translation_status"] == ""
+    assert copy["title_translation_error"] == ""
+    assert gateway.requests == []
+
+
+def test_non_thai_template_still_has_no_title_translation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     base = _make_base(tmp_path)
     template = _make_template(country="PH")
     gateway = _FakeGateway()
@@ -344,64 +355,6 @@ def test_non_thai_template_does_not_call_ai(tmp_path: Path, monkeypatch: pytest.
     assert copy["listing_title"] == "Kids Cotton T-Shirt"
     assert copy["title_translation_status"] == ""
     assert gateway.requests == []
-
-
-def test_already_thai_title_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    base = _make_base(tmp_path)
-    storage.update_base_product(base["id"], {"listing_title": "เสื้อยืดผ้าฝ้ายเดิม"})
-    template = _make_template(country="TH")
-    gateway = _FakeGateway()
-    _use_ai(monkeypatch, gateway)
-
-    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
-    entry = prepared[(base["id"], template["id"])]
-    assert entry["title_translation_status"] == "skipped_already_thai"
-    result = storage.copy_base_product_to_store_templates(
-        base["id"], [template["id"]], prepared=prepared
-    )
-    copy = result["created"][0]
-    assert copy["listing_title"] == "เสื้อยืดผ้าฝ้ายเดิม"
-    assert copy["title_translation_status"] == "skipped_already_thai"
-    assert gateway.requests == []
-
-
-def test_title_translation_retries_when_ai_title_too_long(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = _make_base(tmp_path)
-    template = _make_template(country="TH")
-    gateway = _FakeGateway(translation_replies=["ก" * 125, THAI_TITLE])
-    _use_ai(monkeypatch, gateway)
-
-    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
-    entry = prepared[(base["id"], template["id"])]
-    assert entry["translated_title"] == THAI_TITLE
-    assert entry["title_translation_status"] == "translated"
-    translation_requests = [req for req in gateway.requests if "Shopee Thailand listing editor" in req.system]
-    assert len(translation_requests) == 2
-    assert "Previous attempt was invalid" in translation_requests[1].user
-
-
-def test_title_translation_failure_keeps_original_and_manual_edit_clears_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = _make_base(tmp_path)
-    template = _make_template(country="TH")
-    _use_ai(monkeypatch, _FakeGateway(), connection=False)
-
-    prepared = copy_assistance.prepare_copy_assistance([base["id"]], [template["id"]])
-    result = storage.copy_base_product_to_store_templates(
-        base["id"], [template["id"]], prepared=prepared
-    )
-    copy = result["created"][0]
-    assert copy["listing_title"] == "Kids Cotton T-Shirt"
-    assert copy["title_translation_status"] == "failed"
-    assert copy["title_translation_error"] == "没有默认 AI 模型连接"
-
-    updated = storage.update_store_listing_copy(copy["id"], {"title": "เสื้อยืดใหม่"})
-    assert updated["listing_title"] == "เสื้อยืดใหม่"
-    assert updated["title_translation_status"] == ""
-    assert updated["title_translation_error"] == ""
 
 
 def test_from_base_http_route_returns_ai_assistance_results(
@@ -427,7 +380,8 @@ def test_from_base_http_route_returns_ai_assistance_results(
         server.server_close()
     assert status == 201
     copy = data["created"][0]
-    assert copy["listing_title"] == THAI_TITLE
-    assert copy["title_translation_status"] == "translated"
+    assert copy["listing_title"] == "Kids Cotton T-Shirt"
+    assert copy["title_translation_status"] == ""
     assert copy["variant_image_map"]["Yellow"] == "IMG_yellow.png"
     assert copy["append_color_missing_images"] == []
+    assert gateway.translation_calls == 0

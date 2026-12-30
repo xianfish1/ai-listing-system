@@ -5107,7 +5107,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/store-listing-copies/from-base":
             # Batch copy: base_product_ids (array) takes precedence for the multi
             # product UI; the legacy single base_product_id stays supported.
-            # AI 辅助（追加颜色图片识别 + 泰国站标题翻译）同步准备但不占用存储锁，
+            # AI 辅助（追加颜色图片识别；标题翻译已关闭）同步准备但不占用存储锁，
             # 失败不阻止建副本（副本上保留原标题/缺图警告）。
             base_product_ids = payload.get("base_product_ids")
             template_ids = payload.get("template_ids") or []

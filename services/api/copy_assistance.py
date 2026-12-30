@@ -1,4 +1,4 @@
-"""复制到店铺模板时的 AI 辅助：追加颜色图片识别 + 泰国站标题翻译。
+"""复制到店铺模板时的 AI 辅助：追加颜色图片识别（标题翻译功能已关闭）。
 
 复制接口保持同步（前端等待响应），但 AI 调用必须在 ``locked_store`` 之外完成：
 这里先只读快照解析待复制的商品 × 模板对，调用默认 AI 连接，返回按
@@ -8,8 +8,8 @@
 - 追加颜色图：只对模板 ``append_colors`` 里、基础商品同色图缺失的颜色识别；候选图
   来自基础商品已加入商品图片/素材（含手动上传），排除已绑定原色图/透明图/印花/
   尺码图；不改写基础商品记录。
-- 标题翻译：模板站点为泰国（``country == TH`` 或 CNSC 目标站点全为 TH）时，把最终
-  源标题翻成泰语；超长按站点上限（TH=120，UTF-16 码元）校验，失败保留原标题。
+- 标题翻译：2026-12-30 用户要求关闭；``TITLE_TRANSLATION_ENABLED = False``，复制时
+  保留原标题、不再调用翻译模型（``translate_title`` 保留供以后重新启用）。
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ from services.api import site_rules, storage
 from services.api.model_gateway import GenerationRequest, ModelGateway
 
 MAX_COLOR_CANDIDATES = 12
+# 2026-12-30 用户要求关闭标题自动翻译：复制时保留原标题，不再调用翻译模型。
+TITLE_TRANSLATION_ENABLED = False
 MAX_TITLE_TRANSLATION_ATTEMPTS = 2
 TITLE_TRANSLATION_TIMEOUT_SECONDS = 60
 COLOR_RECOGNITION_TIMEOUT_SECONDS = 90
@@ -407,97 +409,152 @@ def _recognize_append_color_images(
     }
 
 
+_COLOR_RECOGNITION_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_COLOR_RECOGNITION_CACHE_LIMIT = 64
+
+
+def _candidate_signature(base: dict[str, Any], assets: list[dict[str, Any]]) -> tuple[str, ...]:
+    return tuple(
+        f"{item['file_name']}:{item['path']}"
+        for item in _candidate_images(base, assets)
+    )
+
+
+def _cache_color_result(cache_key: tuple[Any, ...], result: dict[str, Any]) -> None:
+    if result.get("error"):
+        return
+    if len(_COLOR_RECOGNITION_CACHE) >= _COLOR_RECOGNITION_CACHE_LIMIT:
+        oldest = next(iter(_COLOR_RECOGNITION_CACHE))
+        _COLOR_RECOGNITION_CACHE.pop(oldest, None)
+    _COLOR_RECOGNITION_CACHE[cache_key] = {
+        "matches": dict(result.get("matches") or {}),
+        "error": "",
+    }
+
+
 def prepare_copy_assistance(
     base_product_ids: list[str],
     template_ids: list[str],
     *,
     gateway: ModelGateway | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """同步准备复制辅助数据（不持锁调用 AI）。返回 {(base_id, template_id): prepared}。"""
+    """同步准备复制辅助数据（不持锁调用 AI）。返回 {(base_id, template_id): prepared}。
+
+    性能：先只读主库判断所选模板是否真的需要追加颜色识别；没有追加颜色（标题翻译
+    已关闭）时直接返回，不加载 100MB+ 的任务快照/类目等无关 split 集合。多个模板
+    共享同一基础商品时，追加颜色识别按「基础商品 + 候选图」合并成一次 AI 调用并缓存。
+    """
 
     requested_bases = [str(item or "").strip() for item in base_product_ids if str(item or "").strip()]
     wanted_templates = [str(item or "").strip() for item in template_ids if str(item or "").strip()]
     if not requested_bases or not wanted_templates:
         return {}
 
+    # 第 1 步：只读主库看模板配置（模板都在主库，按文件缓存）。
+    main_data = storage.load_store_subset((), include_main=True)
+    templates = {
+        item.get("id"): item
+        for item in main_data.get("store_templates", [])
+        if str(item.get("status") or "active").strip().lower() != "archived"
+    }
+    selected_templates: dict[str, dict[str, Any]] = {}
+    has_potential_ai = False
+    for template_id in wanted_templates:
+        template = templates.get(template_id)
+        if not template:
+            continue
+        selected_templates[template_id] = template
+        if storage._template_append_colors(template):
+            has_potential_ai = True
+        elif TITLE_TRANSLATION_ENABLED and site_rules.title_language_for_template(template):
+            has_potential_ai = True
+    if not selected_templates or not has_potential_ai:
+        return {}
+
+    # 第 2 步：只加载需要的基础商品/已有副本/素材，不再整库解析。
+    subset = storage.load_store_subset(
+        ("base_products", "store_listing_copies", "assets"), include_main=False
+    )
+    bases = {item.get("id"): item for item in subset.get("base_products", [])}
+    existing_pairs = {
+        (item.get("base_product_id"), item.get("template_id"))
+        for item in subset.get("store_listing_copies", [])
+    }
+    assets_cache: dict[str, list[dict[str, Any]]] = {}
+    candidate_sig_cache: dict[str, tuple[str, ...]] = {}
+
+    def base_assets(base_id: str, base: dict[str, Any]) -> list[dict[str, Any]]:
+        if base_id not in assets_cache:
+            assets_cache[base_id] = [
+                dict(asset)
+                for asset in storage._assets_for_group_in_store(
+                    subset,
+                    str(base.get("group_id") or ""),
+                    str(base.get("asset_root") or ""),
+                )
+            ]
+        return assets_cache[base_id]
+
+    def base_candidate_sig(base_id: str, base: dict[str, Any], assets: list[dict[str, Any]]) -> tuple[str, ...]:
+        if base_id not in candidate_sig_cache:
+            candidate_sig_cache[base_id] = _candidate_signature(base, assets)
+        return candidate_sig_cache[base_id]
+
     plans: list[dict[str, Any]] = []
-    with storage._LOCK:
-        data = storage.load_store()
-        bases = {item.get("id"): item for item in data.get("base_products", [])}
-        templates = {
-            item.get("id"): item
-            for item in data.get("store_templates", [])
-            if str(item.get("status") or "active").strip().lower() != "archived"
-        }
-        existing_pairs = {
-            (item.get("base_product_id"), item.get("template_id"))
-            for item in data.get("store_listing_copies", [])
-        }
-        for base_product_id in requested_bases:
-            base = bases.get(base_product_id)
-            if not base:
+    for base_product_id in requested_bases:
+        base = bases.get(base_product_id)
+        if not base:
+            continue
+        base_snapshot = dict(base)
+        for template_id in wanted_templates:
+            template = selected_templates.get(template_id)
+            if not template or (base_product_id, template_id) in existing_pairs:
                 continue
-            base_snapshot = dict(base)
-            for template_id in wanted_templates:
-                template = templates.get(template_id)
-                if not template or (base_product_id, template_id) in existing_pairs:
-                    continue
-                if storage._missing_category_profile(template, data):
-                    continue
-                template_snapshot = dict(template)
-                source_title = storage._resolve_listing_copy_title(base_snapshot, template_snapshot)
-                language = site_rules.title_language_for_template(template_snapshot)
-                resolved_colors = storage._resolve_template_colors(base_snapshot, template_snapshot)
-                append_colors = storage._template_append_colors(template_snapshot)
-                base_image_map = storage._variant_image_map_for_colors(
-                    base_snapshot.get("variant_image_map") or {}, resolved_colors
-                )
-                missing_colors = storage._missing_appended_color_images(
-                    resolved_colors, base_image_map, append_colors
-                )
-                needs_translation = bool(language) and bool(source_title.strip())
-                if not needs_translation and not missing_colors:
-                    continue
-                assets: list[dict[str, Any]] = []
-                if missing_colors:
-                    assets = [
-                        dict(asset)
-                        for asset in storage._assets_for_group_in_store(
-                            data,
-                            str(base_snapshot.get("group_id") or ""),
-                            str(base_snapshot.get("asset_root") or ""),
-                        )
-                    ]
-                max_chars = site_rules.title_max_chars_for_sites(
-                    template_snapshot.get("target_site_stores"), template_snapshot.get("country")
-                )
-                plans.append(
-                    {
-                        "base_product_id": base_product_id,
-                        "template_id": template_id,
-                        "base": base_snapshot,
-                        "assets": assets,
-                        "source_title": source_title,
-                        "language": language,
-                        "max_chars": max_chars,
-                        "missing_colors": missing_colors,
-                    }
-                )
+            template_snapshot = dict(template)
+            source_title = storage._resolve_listing_copy_title(base_snapshot, template_snapshot)
+            language = (
+                site_rules.title_language_for_template(template_snapshot)
+                if TITLE_TRANSLATION_ENABLED
+                else ""
+            )
+            resolved_colors = storage._resolve_template_colors(base_snapshot, template_snapshot)
+            append_colors = storage._template_append_colors(template_snapshot)
+            base_image_map = storage._variant_image_map_for_colors(
+                base_snapshot.get("variant_image_map") or {}, resolved_colors
+            )
+            missing_colors = storage._missing_appended_color_images(
+                resolved_colors, base_image_map, append_colors
+            )
+            needs_translation = bool(language) and bool(source_title.strip())
+            if not needs_translation and not missing_colors:
+                continue
+            assets: list[dict[str, Any]] = []
+            candidate_sig: tuple[str, ...] = ()
+            if missing_colors:
+                assets = base_assets(base_product_id, base_snapshot)
+                candidate_sig = base_candidate_sig(base_product_id, base_snapshot, assets)
+            max_chars = site_rules.title_max_chars_for_sites(
+                template_snapshot.get("target_site_stores"), template_snapshot.get("country")
+            )
+            plans.append(
+                {
+                    "base_product_id": base_product_id,
+                    "template_id": template_id,
+                    "base": base_snapshot,
+                    "assets": assets,
+                    "candidate_sig": candidate_sig,
+                    "source_title": source_title,
+                    "language": language,
+                    "max_chars": max_chars,
+                    "missing_colors": missing_colors,
+                }
+            )
     if not plans:
         return {}
 
-    needs_ai = any(plan["missing_colors"] for plan in plans) or any(
-        plan["language"] and plan["source_title"].strip() and not _contains_thai(plan["source_title"])
-        for plan in plans
-    )
-    connection = storage.get_default_ai_model_connection_private() if needs_ai else None
-    if needs_ai and gateway is None:
-        gateway = build_default_gateway()
-
     translation_results: dict[tuple[str, str, str, int], dict[str, str]] = {}
-    color_results: dict[tuple[str, tuple[str, ...], tuple[str, ...]], dict[str, Any]] = {}
     translation_tasks: dict[tuple[str, str, str, int], dict[str, Any]] = {}
-    color_tasks: dict[tuple[str, tuple[str, ...], tuple[str, ...]], dict[str, Any]] = {}
+    color_groups: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
     for plan in plans:
         source_title = plan["source_title"].strip()
         language = plan["language"]
@@ -526,19 +583,47 @@ def prepare_copy_assistance(
             }
         missing_colors = plan["missing_colors"]
         if missing_colors:
-            candidate_sig = tuple(
-                f"{item['file_name']}:{item['path']}"
-                for item in _candidate_images(plan["base"], plan["assets"])
-            )
-            key = (plan["base_product_id"], tuple(missing_colors), candidate_sig)
-            color_tasks.setdefault(
-                key,
+            group_key = (plan["base_product_id"], plan["candidate_sig"])
+            plan["color_group_key"] = group_key
+            group = color_groups.setdefault(
+                group_key,
                 {
                     "base": plan["base"],
                     "assets": plan["assets"],
-                    "target_colors": list(missing_colors),
+                    "target_colors": [],
                 },
             )
+            for color in missing_colors:
+                color_keys = storage._template_color_match_keys(color)
+                if not any(
+                    storage._template_color_match_keys(existing) & color_keys
+                    for existing in group["target_colors"]
+                ):
+                    group["target_colors"].append(color)
+
+    color_results: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
+    color_tasks: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
+    for group_key, group in color_groups.items():
+        cache_key = (group_key[0], group_key[1], tuple(group["target_colors"]))
+        cached = _COLOR_RECOGNITION_CACHE.get(cache_key)
+        if cached is not None:
+            color_results[group_key] = {
+                "matches": dict(cached.get("matches") or {}),
+                "error": "",
+            }
+            continue
+        task = dict(group)
+        task["cache_key"] = cache_key
+        color_tasks[group_key] = task
+
+    needs_ai = bool(color_tasks) or bool(translation_tasks)
+    connection = (
+        storage.get_ai_connection_for_purpose("colors") or storage.get_default_ai_model_connection_private()
+        if needs_ai
+        else None
+    )
+    if needs_ai and gateway is None:
+        gateway = build_default_gateway()
 
     def run_translation(task: dict[str, Any]) -> dict[str, str]:
         return translate_title(
@@ -568,17 +653,19 @@ def prepare_copy_assistance(
             translation_results[key] = result
         else:
             color_results[key] = result
+            _cache_color_result(task["cache_key"], result)
     elif jobs:
-        with ThreadPoolExecutor(max_workers=2) as executor:
+        with ThreadPoolExecutor(max_workers=4) as executor:
             futures = {
                 executor.submit(run_translation if kind == "translation" else run_colors, task): (
                     kind,
                     key,
+                    task,
                 )
                 for kind, key, task in jobs
             }
             for future in as_completed(futures):
-                kind, key = futures[future]
+                kind, key, task = futures[future]
                 try:
                     result = future.result()
                 except Exception as exc:  # noqa: BLE001
@@ -591,6 +678,7 @@ def prepare_copy_assistance(
                     translation_results[key] = result
                 else:
                     color_results[key] = result
+                    _cache_color_result(task["cache_key"], result)
 
     prepared: dict[tuple[str, str], dict[str, Any]] = {}
     for plan in plans:
@@ -614,14 +702,22 @@ def prepare_copy_assistance(
                 translation = {"title": "", "status": "failed", "error": "商品标题为空，无法翻译"}
         color_result = {"matches": {}, "error": ""}
         if plan["missing_colors"]:
-            candidate_sig = tuple(
-                f"{item['file_name']}:{item['path']}"
-                for item in _candidate_images(plan["base"], plan["assets"])
+            group_key = plan.get("color_group_key") or (base_product_id, plan.get("candidate_sig") or ())
+            group_result = color_results.get(
+                group_key, {"matches": {}, "error": "追加颜色识别未返回结果"}
             )
-            key = (base_product_id, tuple(plan["missing_colors"]), candidate_sig)
-            color_result = color_results.get(
-                key, {"matches": {}, "error": "追加颜色识别未返回结果"}
-            )
+            group_matches = group_result.get("matches") or {}
+            plan_matches: dict[str, Any] = {}
+            for color in plan["missing_colors"]:
+                color_keys = storage._template_color_match_keys(color)
+                for raw_color, match in group_matches.items():
+                    if color_keys & storage._template_color_match_keys(raw_color):
+                        plan_matches[color] = match
+                        break
+            color_result = {
+                "matches": plan_matches,
+                "error": group_result.get("error") or "",
+            }
         prepared[(base_product_id, template_id)] = {
             "source_title": plan["source_title"],
             "base_updated_at": plan["base"].get("updated_at") or "",

@@ -920,6 +920,47 @@ def load_store() -> dict[str, Any]:
         return data
 
 
+def _load_store_subset_locked(
+    split_keys: tuple[str, ...] = (), *, include_main: bool = True
+) -> dict[str, Any]:
+    """只读加载主库和指定 split 集合（不解析无关的大文件）。
+
+    页面刷新/复制预检只关心模板、基础商品或副本等少数集合时，``load_store()`` 会把
+    101MB 任务快照、类目、SKU/价格等所有 split 都解析一遍（现场冷缓存 ~3s）。
+    这里按文件解析缓存只读需要的文件；对象只读，调用方不要原地修改。
+    """
+
+    ensure_dirs()
+    if not settings.STORE_FILE.exists():
+        if not _restore_last_good_store():
+            print("[store] store.json 缺失且没有 last-good 快照：新建空库（请立刻确认是否丢数据）")
+            save_store(_empty_store())
+    data: dict[str, Any] = {}
+    if include_main:
+        main_data = _read_main_store_json(use_cache=True)
+        if isinstance(main_data, dict):
+            data = dict(main_data)
+    empty = _empty_store()
+    for key in split_keys:
+        value = _read_split_key(key, use_cache=True)
+        if value is None:
+            value = data.get(key, empty.get(key, []))
+        data[key] = value
+    return data
+
+
+def load_store_subset(
+    split_keys: tuple[str, ...] = (), *, include_main: bool = True
+) -> dict[str, Any]:
+    if _using_postgres():
+        data = load_store()
+        if include_main:
+            return data
+        return {key: data.get(key) for key in split_keys}
+    with _LOCK:
+        return _load_store_subset_locked(split_keys, include_main=include_main)
+
+
 def _current_store_cache_key() -> tuple:
     parts = []
     try:
@@ -1820,7 +1861,8 @@ def list_ai_model_connections() -> list[dict[str, Any]]:
 
 
 def get_ai_model_connection_private(connection_id: str) -> dict[str, Any] | None:
-    item = next((row for row in load_store().get("ai_model_connections", []) if row.get("id") == connection_id), None)
+    data = load_store_subset((), include_main=True)
+    item = next((row for row in data.get("ai_model_connections", []) if row.get("id") == connection_id), None)
     return deepcopy(item) if item else None
 
 
@@ -1844,7 +1886,8 @@ def get_ai_connection_for_purpose(purpose: str = "default") -> dict[str, Any] | 
 
 
 def get_default_ai_model_connection_private() -> dict[str, Any] | None:
-    item = next((row for row in load_store().get("ai_model_connections", []) if row.get("is_default")), None)
+    data = load_store_subset((), include_main=True)
+    item = next((row for row in data.get("ai_model_connections", []) if row.get("is_default")), None)
     return deepcopy(item) if item else None
 
 
@@ -2487,14 +2530,14 @@ def _promotion_status_for(data: dict[str, Any], item: dict[str, Any], *, now: st
 
 def list_store_templates(account_id: str = "") -> list[dict[str, Any]]:
     wanted_account = str(account_id or "").strip()
-    with _LOCK:
-        data = load_store()
-        templates = [
-            dict(item)
-            for item in data.get("store_templates", [])
-            if str(item.get("status") or "active").strip().lower() != "archived"
-        ]
-        now = utc_now()
+    # 模板与活动目录都在主库；不需要解析任务/快照/SKU 等 split 集合。
+    data = load_store_subset((), include_main=True)
+    templates = [
+        dict(item)
+        for item in data.get("store_templates", [])
+        if str(item.get("status") or "active").strip().lower() != "archived"
+    ]
+    now = utc_now()
     if wanted_account:
         # 模板按马帮账号隔离：切账号只看得到该账号的模板。
         templates = [
@@ -4291,7 +4334,7 @@ def _store_template_version(template: dict[str, Any], *, now: str) -> dict[str, 
 
 
 def get_runtime_configuration() -> dict[str, Any]:
-    data = load_store()
+    data = load_store_subset((), include_main=True)
     result = public_runtime_configuration(data.get("runtime_configuration"))
     result.setdefault("mabang", {})["login_configured"] = _mabang_login_bound(data)
     result.setdefault("updates", {})["token_configured"] = _github_update_token_configured(data)
@@ -5504,16 +5547,19 @@ def update_store_template(template_id: str, payload: dict[str, Any]) -> dict[str
 
 
 def list_base_products_with_summary() -> list[dict[str, Any]]:
-    with _LOCK:
-        data = load_store()
-        base_products = [dict(item) for item in data.get("base_products", [])]
-        asset_counts = Counter((asset.get("group_id") or "").strip().upper() for asset in data.get("assets", []))
-        copies_by_base: dict[str, list[dict[str, Any]]] = {}
-        for copy in data.get("store_listing_copies", []):
-            copies_by_base.setdefault(str(copy.get("base_product_id") or ""), []).append(copy)
-        jobs_by_copy: dict[str, list[dict[str, Any]]] = {}
-        for job in data.get("automation_jobs", []):
-            jobs_by_copy.setdefault(str(job.get("listing_copy_id") or ""), []).append(job)
+    # 只读基础商品/素材/副本/任务四个 split，不加载快照/类目/价格等无关集合。
+    data = load_store_subset(
+        ("base_products", "assets", "store_listing_copies", "automation_jobs"),
+        include_main=False,
+    )
+    base_products = [dict(item) for item in data.get("base_products", [])]
+    asset_counts = Counter((asset.get("group_id") or "").strip().upper() for asset in data.get("assets", []))
+    copies_by_base: dict[str, list[dict[str, Any]]] = {}
+    for copy in data.get("store_listing_copies", []):
+        copies_by_base.setdefault(str(copy.get("base_product_id") or ""), []).append(copy)
+    jobs_by_copy: dict[str, list[dict[str, Any]]] = {}
+    for job in data.get("automation_jobs", []):
+        jobs_by_copy.setdefault(str(job.get("listing_copy_id") or ""), []).append(job)
     for product in base_products:
         product["main_sku"] = product.get("main_sku") or product.get("group_id") or ""
         product["asset_count"] = int(asset_counts.get((product.get("group_id") or "").strip().upper(), 0))
@@ -6334,12 +6380,14 @@ def remove_listing_copy_video(listing_copy_id: str) -> dict[str, Any] | None:
 
 
 def list_store_listing_copies() -> list[dict[str, Any]]:
-    with _LOCK:
-        data = load_store()
-        copies = [dict(item) for item in data.get("store_listing_copies", [])]
-        sku_counts = Counter(sku.get("listing_copy_id") for sku in data.get("listing_skus", []))
-        price_counts = Counter(price.get("listing_copy_id") for price in data.get("listing_prices", []))
-        now = utc_now()
+    # 只读副本/ SKU/价格三个 split + 主库活动目录，不加载任务快照/类目/修订。
+    data = load_store_subset(
+        ("store_listing_copies", "listing_skus", "listing_prices"), include_main=True
+    )
+    copies = [dict(item) for item in data.get("store_listing_copies", [])]
+    sku_counts = Counter(sku.get("listing_copy_id") for sku in data.get("listing_skus", []))
+    price_counts = Counter(price.get("listing_copy_id") for price in data.get("listing_prices", []))
+    now = utc_now()
     for copy in copies:
         copy["promotion_status"] = _promotion_status_for(data, copy, now=now)
         copy["sku_count"] = int(sku_counts.get(copy.get("id") or "", 0))
@@ -7062,10 +7110,11 @@ def list_automation_jobs(*, include_snapshot: bool = False) -> list[dict[str, An
     单独取，不要从这里拿。
     """
 
-    with _LOCK:
-        data = load_store()
-        jobs = [dict(item) for item in data.get("automation_jobs", [])]
-        snapshots = data.get("automation_job_snapshots") or {}
+    # 任务列表/生成副本后的刷新只读任务文件；快照 101MB 只有显式 include_snapshot 才需要。
+    split_keys = ("automation_jobs", "automation_job_snapshots") if include_snapshot else ("automation_jobs",)
+    data = load_store_subset(split_keys, include_main=False)
+    jobs = [dict(item) for item in data.get("automation_jobs", [])]
+    snapshots = data.get("automation_job_snapshots") or {} if include_snapshot else {}
     if include_snapshot:
         # 快照在独立集合里：需要时才挂回任务（迁移期内联的仍然直接用）。
         for job in jobs:
@@ -7107,8 +7156,10 @@ def next_ready_automation_account() -> str:
     任务仍然留在 ready、不消耗租约与重试次数。
     """
 
-    with _LOCK:
-        jobs = [dict(item) for item in load_store().get("automation_jobs", [])]
+    jobs = [
+        dict(item)
+        for item in load_store_subset(("automation_jobs",), include_main=False).get("automation_jobs", [])
+    ]
     ready = [item for item in jobs if str(item.get("status") or "").strip() == "ready"]
     if not ready:
         return ""
@@ -12221,10 +12272,8 @@ def _check_automation_readiness(
             missing.append("description_profile_version_id")
     if listing_copy.get("description_status") == "pending":
         missing.append("description_pending")
-    # 复制时的 AI 辅助失败/缺图只提醒、不阻塞自动化：标题已保留原标题，颜色图
-    # 继续按现有主图兜底，操作员可在副本编辑器里补图/改标题。
-    if str(listing_copy.get("title_translation_status") or "").strip() == "failed":
-        missing.append("title_translation_failed")
+    # 复制时的追加颜色缺图只提醒、不阻塞自动化：颜色图继续按现有主图兜底，
+    # 操作员可在副本编辑器里补图。
     if listing_copy.get("append_color_missing_images"):
         missing.append("append_color_missing_images")
     if not skus:

@@ -311,7 +311,8 @@ def test_transfer_settings_ui_contract_and_batch_transfer_removed() -> None:
     assert 'inputId: "store-template-keep-colors", options: BASE_QUICK_COLORS' in script
     assert 'inputId: "store-template-exclude-colors", options: BASE_QUICK_COLORS' in script
     assert ".transfer-color-quick .color-quick-chip.is-selected" in styles
-    assert 'id="listing-copy-title-translation-warning"' in html
+    assert 'id="listing-copy-title-translation-warning"' not in html
+    assert "泰国站点模板复制时自动把标题翻译成泰语" not in html
     assert 'id="listing-copy-append-color-warning"' in html
 
     assert "batch-transfer-btn" not in html

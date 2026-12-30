@@ -32,7 +32,7 @@ TITLE_MAX_CHARS_BY_COUNTRY: dict[str, int] = {
 }
 DEFAULT_TITLE_MAX_CHARS = 120
 
-# 站点默认商品标题语言；目前只接了泰国站（复制到泰国店铺模板时自动翻泰语）。
+# 站点默认商品标题语言表（泰语）；标题翻译开关目前在 copy_assistance 里关闭。
 TITLE_LANGUAGE_BY_COUNTRY: dict[str, str] = {
     "TH": "th",
 }
